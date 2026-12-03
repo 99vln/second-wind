@@ -1,0 +1,19 @@
+# Private Claude Code configuration (never public)
+CLAUDE.md
+.claude/
+private/
+
+# Secrets and local data
+.env
+.env.*
+*.db
+*.sqlite3
+
+# Python / build
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.spec
