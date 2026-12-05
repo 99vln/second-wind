@@ -7,6 +7,11 @@ private/
 .env
 .env.*
 *.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
 *.sqlite3
 
 # Python / build
