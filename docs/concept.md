@@ -26,8 +26,9 @@ coding habit: a small creature that only you can keep alive.
 ## What counts as a commit
 
 A commit feeds the dragon if:
-- you are its author (your configured GitHub username), in any repository your token can read,
-  on any branch;
+- you are its author or its committer (your configured GitHub username), in any repository
+  your token can read, on any branch. A commit written by an AI assistant and committed by you
+  counts;
 - it is not from a bot and not a merge commit created by GitHub's web interface;
 - it was made after the current dragon was born, and its date is not in the future;
 - it has not been counted before (each commit counts once).
@@ -35,6 +36,9 @@ A commit feeds the dragon if:
 A commit counts on the local day it was made, even if the app only sees it later (for example,
 when you commit on another computer and turn this PC on days later). Once eaten, it stays eaten:
 rebases, force-pushes or deleted branches never take food back.
+
+The game does not try to stop gaming the rules. A rebase, a cherry-pick or a squash merge makes
+new commits, and they count too. Keeping the dragon alive honestly is your choice.
 
 ## Life cycle
 
