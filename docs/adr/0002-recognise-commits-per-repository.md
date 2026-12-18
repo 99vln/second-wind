@@ -6,7 +6,7 @@
 ## Context
 
 The dragon eats the player's commits ([game design](../concept.md#what-counts-as-a-commit)).
-A commit counts if the player is its author, in any repository the token can read, on any
+A commit counts if the player is its author or its committer, in any repository the token can read, on any
 branch, made after the dragon was born and not in the future, once per SHA. It counts on the
 local day it was made (its author date), even if the app only sees it days later.
 [ADR-0001](0001-local-first-desktop-app.md) settled that the app polls the GitHub API from the
@@ -41,10 +41,11 @@ Each sync:
 2. **Branches.** For each scanned repository, `GET /repos/{repo}/branches` gives every branch
    and its head SHA. The app keeps the last head SHA it scanned for each branch. A branch whose
    head has not moved is skipped.
-3. **Commits.** For each new or moved branch,
-   `GET /repos/{repo}/commits?sha={branch}&author={login}&since={dragon birth}` lists the
-   player's commits, newest first, 100 per page. Paging stops at the first commit that is
-   already stored for that repository, or when the pages run out.
+3. **Commits.** For each new or moved branch, two lists find the player's commits:
+   `GET /repos/{repo}/commits?sha={branch}&author={login}&since={dragon birth}` and the same
+   with `committer={login}`, newest first, 100 per page. The second list finds commits written
+   by someone else, such as an AI assistant, and committed by the player. Each list stops paging
+   at the first commit that is already stored for that repository, or when the pages run out.
 4. **What counts.** The sync layer turns each listed commit into a raw event with its SHA,
    repository, author date and parent count. The rules in the game design (bot authors, merge
    commits made by GitHub's web interface, before birth, in the future, duplicate SHA) are
@@ -74,7 +75,7 @@ account (or the ones the player selects). The app reads the expiry date from Git
   (the day it counts on) and parents (to tell merge commits apart).
 - **It is cheap when nothing changed.** A quiet sync is one request, the repository list, for an
   account with up to 100 repositories. A sync after a push adds one branch list per pushed
-  repository and one commit list per moved branch. At one sync every 10 minutes that is well
+  repository and two commit lists (author and committer) per moved branch. At one sync every 10 minutes that is well
   under GitHub's limit of 5,000 requests per hour.
 - **It is not time limited.** Commits are found by walking branches, not a recent activity
   feed, so a commit pushed days or weeks later is still found and counts on the day it was made.
@@ -94,6 +95,9 @@ account (or the ones the player selects). The app reads the expiry date from Git
 - **Default branch only, per repository.** Cheaper (2 requests instead of 4 in the experiment),
   but it misses work on branches that have not been merged yet. It missed 3 of 4 commits.
   Rejected.
+- **Author only.** One commit list per moved branch instead of two, but commits written by an
+  AI assistant in a cloud session and committed by the player would not count unless every
+  project were set up to commit in the player's name. Rejected.
 - **`since` set to the last sync time.** Fewer pages per branch, but it misses commits made
   offline or rebased and pushed later, because their dates are older than the last sync.
   Rejected; skipping by `pushed_at` and branch heads keeps syncs cheap instead.
@@ -106,9 +110,14 @@ account (or the ones the player selects). The app reads the expiry date from Git
 - The first scan of a branch reads the player's commits on it back to the dragon's birth. For a
   long-lived dragon this can take several pages once per new branch, then stops at the first
   stored commit.
-- `author={login}` matches commits whose author email is linked to the player's GitHub account,
-  including the noreply address. Commits made with an email that is not linked to the account
-  are not found, which matches "you are its author".
+- `author={login}` and `committer={login}` match commits whose author or committer email is
+  linked to the player's GitHub account, including the noreply address. Commits made with an
+  email that is not linked to the account are not found.
+- Counting the committer means a commit written by an AI assistant in a cloud session, where
+  the assistant is the author and the player is the committer, feeds the dragon without any
+  setup in each project. It also means rebased, cherry-picked and squash-merged commits count
+  again under their new SHAs. The game design accepts this: it does not try to stop players
+  from gaming the rules.
 - A fine-grained token belongs to one resource owner: the player's account or one organization.
   Repositories owned by other accounts or organizations are not scanned in this version.
 - GitHub answers 401 when the token is invalid or expired, and 403 or 429 when a rate limit is
@@ -122,6 +131,6 @@ account (or the ones the player selects). The app reads the expiry date from Git
 The experiment's account had no commits in private repositories in the window, so private
 repositories are not verified yet. To accept this ADR:
 
-- [ ] Make a commit on a non-default branch of a private repository and push it.
-- [ ] Run the experiment again with the read-only token.
-- [ ] Confirm the per-repository approach finds that commit with its SHA and author date.
+- [ ] Find a commit authored by the player in a private repository.
+- [ ] Run the experiment again with the read-only token and a window that reaches that commit.
+- [ ] Confirm the per-repository approach finds it with its SHA and author date.
