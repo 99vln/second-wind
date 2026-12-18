@@ -1,17 +1,17 @@
 # ADR-0002: Commits are found by listing each repository's branches
 
-- Status: Proposed
-- Date: 2026-12-08
+- Status: Accepted
+- Date: 2026-12-18
 
 ## Context
 
-The dragon eats the player's commits ([game design](../concept.md#what-counts-as-a-commit)).
-A commit counts if the player is its author or its committer, in any repository the token can read, on any
-branch, made after the dragon was born and not in the future, once per SHA. It counts on the
+The dragon eats the player's commits ([game design](../concept.md#what-counts-as-a-commit)). A
+commit counts if the player is its author or its committer, in any repository the token can read, on
+any branch, made after the dragon was born and not in the future, once per SHA. It counts on the
 local day it was made (its author date), even if the app only sees it days later.
 [ADR-0001](0001-local-first-desktop-app.md) settled that the app polls the GitHub API from the
-player's PC about every 10 minutes with a fine-grained, read-only token, and left the endpoints
-to this ADR, after an experiment.
+player's PC about every 10 minutes with a fine-grained, read-only token, and left the endpoints to
+this ADR, after an experiment.
 
 The experiment compared four ways to find the same player's commits over 14 days (one account,
 37 repositories, 4 commits in the window, 3 of them only on a feature branch):
@@ -23,9 +23,24 @@ The experiment compared four ways to find the same player's commits over 14 days
 | Per repository (`GET /repos/{repo}/commits` on every branch) | 4 of 4 | Costs more requests, one list per branch |
 | GraphQL `contributionsCollection` | a count of 1 | Default branch only, no SHAs or dates, may lag up to 24 hours |
 
+A second run on 2026-12-18 used a 400-day window to cover private repositories:
+
+| Approach | Commits found (of 586) | In private repositories (of 572) | Only on other branches (of 22) | Requests |
+| --- | --- | --- | --- | --- |
+| Search API | 556 | 544 | 0 | 7, then a secondary rate limit |
+| Events API | 1 | 0 | 0 | 2 |
+| Per repository | 585 | 572 | 22 | 90 |
+| GraphQL | error: the window may not exceed one year | | | 1 |
+
 Only the per-repository listing returns every commit with the SHA and author date the game
-rules need. It cost 4 requests in the experiment, because 36 of the 37 repositories were
-skipped: they had not been pushed to in the window.
+rules need, in public and private repositories alike, with the read-only token. In the first
+run it cost 4 requests, because 36 of the 37 repositories were skipped: they had not been
+pushed to in the window.
+
+The one commit it missed was on the default branch of a public repository, made with GitHub's
+web editor, and the repository was not scanned at all. The likely cause is that its `pushed_at`
+was older than the window, which would mean a commit made on github.com does not always move
+`pushed_at`. The daily full pass below covers this case.
 
 ## Decision
 
@@ -37,7 +52,9 @@ Each sync:
 1. **Repositories.** `GET /user/repos?sort=pushed` lists every repository the token can read.
    A repository is scanned only if its `pushed_at` is later than the last successful sync, or if
    it has never been scanned. `pushed_at` is the time of the push, not of the commit, so a
-   commit made offline and pushed days later is still found.
+   commit made offline and pushed days later is still found. Once a day, the first sync scans
+   every repository regardless of `pushed_at`, so a commit that did not move `pushed_at` is
+   still found within a day.
 2. **Branches.** For each scanned repository, `GET /repos/{repo}/branches` gives every branch
    and its head SHA. The app keeps the last head SHA it scanned for each branch. A branch whose
    head has not moved is skipped.
@@ -75,8 +92,8 @@ account (or the ones the player selects). The app reads the expiry date from Git
   (the day it counts on) and parents (to tell merge commits apart).
 - **It is cheap when nothing changed.** A quiet sync is one request, the repository list, for an
   account with up to 100 repositories. A sync after a push adds one branch list per pushed
-  repository and two commit lists (author and committer) per moved branch. At one sync every 10 minutes that is well
-  under GitHub's limit of 5,000 requests per hour.
+  repository and two commit lists (author and committer) per moved branch. At one sync every 10
+  minutes that is well under GitHub's limit of 5,000 requests per hour.
 - **It is not time limited.** Commits are found by walking branches, not a recent activity
   feed, so a commit pushed days or weeks later is still found and counts on the day it was made.
 - **It needs only read access to contents.** No user-level permissions such as Events, and no
@@ -125,12 +142,6 @@ account (or the ones the player selects). The app reads the expiry date from Git
   response headers. Missed commits are found at the next successful sync.
 - Tests use httpx `MockTransport` with recorded response shapes. The app never calls GitHub in
   tests.
+- The daily full pass costs one branch list per repository (37 requests for the test
+  account). Branches whose head has not moved are still skipped, so it adds no commit lists.
 
-## Before this ADR is accepted
-
-The experiment's account had no commits in private repositories in the window, so private
-repositories are not verified yet. To accept this ADR:
-
-- [ ] Find a commit authored by the player in a private repository.
-- [ ] Run the experiment again with the read-only token and a window that reaches that commit.
-- [ ] Confirm the per-repository approach finds it with its SHA and author date.
