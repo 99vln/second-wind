@@ -189,6 +189,17 @@ class GitHubClient:
                 return
             response = self._get(next_link)
 
+    def current_user(self) -> str:
+        """The login of the account that owns the token (``GET /user``)."""
+        try:
+            data = self._get("/user").json()
+        except ValueError:
+            data = None
+        login = data.get("login") if isinstance(data, dict) else None
+        if not isinstance(login, str) or not login:
+            raise GitHubError(200, "/user")
+        return login
+
     def list_repositories(self) -> Iterator[Repository]:
         """Every repository the token can read, most recently pushed first."""
         for page in self._pages("/user/repos", {"sort": "pushed", "direction": "desc"}):

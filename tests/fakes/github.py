@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 
 TOKEN = "test-token-not-a-secret"  # noqa: S105 - a placeholder, never a real token
+FINE_GRAINED_TOKEN = "github_pat_placeholder_not_a_secret"  # noqa: S105 - a placeholder
 
 
 def iso(moment: datetime) -> str:
@@ -62,6 +63,10 @@ class FakeGitHub:
         """Path -> canned error response."""
         self.page_size = page_size
         self.headers: dict[str, str] = {}
+        self.token = TOKEN
+        """The token every request must carry."""
+        self.login = "player"
+        """The account that owns the token, answered by ``GET /user``."""
 
     def add(self, repo: FakeRepo) -> FakeRepo:
         self.repos.append(repo)
@@ -78,11 +83,13 @@ class FakeGitHub:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        assert request.headers["Authorization"] == f"Bearer {self.token}"
         path = request.url.path
         if path in self.failures:
             return self.failures[path]
         query = {k: v[0] for k, v in parse_qs(urlparse(str(request.url)).query).items()}
+        if path == "/user":
+            return httpx.Response(200, json={"login": self.login}, headers=self.headers)
         if path == "/user/repos":
             items = [
                 {

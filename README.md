@@ -26,6 +26,24 @@ uv run python -m second_wind
 
 For now this prints the version and exits.
 
+### GitHub token
+
+The dragon finds your commits with a
+[fine-grained personal access token](https://github.com/settings/personal-access-tokens/new)
+that you create:
+
+- **Expiration:** any date. Second Wind reminds you 7 days before it ends.
+- **Repository access:** all repositories, or the ones you choose.
+- **Permissions:** Contents: Read-only. Metadata: Read-only is added automatically.
+
+Save it in Windows Credential Manager (the token is typed hidden and never written to a file):
+
+```
+uv run python -m second_wind token set
+uv run python -m second_wind token status
+uv run python -m second_wind token clear
+```
+
 ## Your data
 
 All data is stored locally on your PC. There is no server, account or telemetry.

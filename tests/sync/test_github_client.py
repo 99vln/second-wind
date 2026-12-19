@@ -164,3 +164,23 @@ def test_reads_the_token_expiry_header() -> None:
 )
 def test_parse_token_expiration(value: str, expected: datetime | None) -> None:
     assert parse_token_expiration(value) == expected
+
+
+def test_current_user_is_the_token_owner_login() -> None:
+    github = FakeGitHub()
+    github.login = "dragon-keeper"
+    github.headers["github-authentication-token-expiration"] = "2027-03-01 12:00:00 UTC"
+    client = client_for(github)
+    assert client.current_user() == "dragon-keeper"
+    assert github.paths() == ["/user"]
+    assert client.token_expires_at == datetime(2027, 3, 1, 12, 0, tzinfo=UTC)
+
+
+def test_current_user_with_a_rejected_token_raises_token_rejected() -> None:
+    with pytest.raises(TokenRejected):
+        failing(httpx.Response(401, json={"message": "Bad credentials"})).current_user()
+
+
+def test_current_user_without_a_login_is_an_error() -> None:
+    with pytest.raises(GitHubError):
+        failing(httpx.Response(200, json={"id": 1})).current_user()
