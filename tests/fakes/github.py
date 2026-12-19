@@ -1,0 +1,126 @@
+"""An in-memory GitHub for sync tests, served through httpx.MockTransport.
+
+Responses follow the shapes of the real REST API (only the fields the app reads). Tests never
+call GitHub.
+"""
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from urllib.parse import parse_qs, urlencode, urlparse
+
+import httpx
+
+TOKEN = "test-token-not-a-secret"  # noqa: S105 - a placeholder, never a real token
+
+
+def iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@dataclass
+class FakeCommit:
+    sha: str
+    date: datetime
+    author: str | None = "player"
+    committer: str | None = "player"
+    parents: int = 1
+    author_type: str = "User"
+
+    def to_json(self) -> dict:
+        def user(login: str | None, kind: str = "User") -> dict | None:
+            return None if login is None else {"login": login, "type": kind}
+
+        return {
+            "sha": self.sha,
+            "commit": {
+                "author": {"name": "x", "email": "x@example.com", "date": iso(self.date)},
+                "committer": {"name": "x", "email": "x@example.com", "date": iso(self.date)},
+            },
+            "author": user(self.author, self.author_type),
+            "committer": user(self.committer),
+            "parents": [{"sha": f"p{i}"} for i in range(self.parents)],
+        }
+
+
+@dataclass
+class FakeRepo:
+    id: int
+    full_name: str
+    pushed_at: datetime | None
+    branches: dict[str, list[FakeCommit]] = field(default_factory=dict)
+    """Branch name -> commits, newest first. The head is the first commit."""
+
+    def head(self, branch: str) -> str:
+        return self.branches[branch][0].sha
+
+
+class FakeGitHub:
+    def __init__(self, page_size: int | None = None) -> None:
+        self.repos: list[FakeRepo] = []
+        self.requests: list[httpx.Request] = []
+        self.failures: dict[str, httpx.Response] = {}
+        """Path -> canned error response."""
+        self.page_size = page_size
+        self.headers: dict[str, str] = {}
+
+    def add(self, repo: FakeRepo) -> FakeRepo:
+        self.repos.append(repo)
+        return repo
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+    def paths(self) -> list[str]:
+        return [r.url.path for r in self.requests]
+
+    def commit_requests(self) -> list[httpx.Request]:
+        return [r for r in self.requests if r.url.path.endswith("/commits")]
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        path = request.url.path
+        if path in self.failures:
+            return self.failures[path]
+        query = {k: v[0] for k, v in parse_qs(urlparse(str(request.url)).query).items()}
+        if path == "/user/repos":
+            items = [
+                {
+                    "id": r.id,
+                    "full_name": r.full_name,
+                    "pushed_at": iso(r.pushed_at) if r.pushed_at else None,
+                }
+                for r in sorted(
+                    self.repos,
+                    key=lambda r: r.pushed_at or datetime.min.replace(tzinfo=UTC),
+                    reverse=True,
+                )
+            ]
+            return self._page(request, query, items)
+        repo = next((r for r in self.repos if path.startswith(f"/repos/{r.full_name}/")), None)
+        if repo is None:
+            return httpx.Response(404, json={"message": "Not Found"})
+        if path.endswith("/branches"):
+            items = [{"name": n, "commit": {"sha": c[0].sha}} for n, c in repo.branches.items()]
+            return self._page(request, query, items)
+        if path.endswith("/commits"):
+            commits = next(c for c in repo.branches.values() if c[0].sha == query["sha"])
+            since = datetime.fromisoformat(query["since"].replace("Z", "+00:00"))
+            if "author" in query:
+                commits = [c for c in commits if c.author == query["author"]]
+            if "committer" in query:
+                commits = [c for c in commits if c.committer == query["committer"]]
+            items = [c.to_json() for c in commits if c.date >= since]
+            return self._page(request, query, items)
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    def _page(self, request: httpx.Request, query: dict[str, str], items: list) -> httpx.Response:
+        size = self.page_size or int(query.get("per_page", 30))
+        page = int(query.get("page", 1))
+        chunk = items[(page - 1) * size : page * size]
+        headers = dict(self.headers)
+        if page * size < len(items):
+            next_query = urlencode({**query, "page": page + 1})
+            next_url = f"{request.url.scheme}://{request.url.host}{request.url.path}?{next_query}"
+            headers["Link"] = f'<{next_url}>; rel="next"'
+        return httpx.Response(200, json=chunk, headers=headers)

@@ -1,0 +1,95 @@
+"""SQLAlchemy tables for commit events, their outcomes and the sync cursor."""
+
+from datetime import UTC, date, datetime
+
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, TypeDecorator
+from sqlalchemy.engine import Dialect
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class UtcDateTime(TypeDecorator[datetime]):
+    """Stores aware datetimes as naive UTC (SQLite has no time zones) and reads them back aware."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            raise ValueError("naive datetimes are not stored; pass an aware UTC datetime")
+        return value.astimezone(UTC).replace(tzinfo=None)
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return None if value is None else value.replace(tzinfo=UTC)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class CommitEvent(Base):
+    """A raw commit event. Append-only, one row per SHA."""
+
+    __tablename__ = "commit_events"
+
+    sha: Mapped[str] = mapped_column(String(64), primary_key=True)
+    repo_id: Mapped[int] = mapped_column(Integer)
+    """The repository the commit was first seen in."""
+    repo_full_name: Mapped[str] = mapped_column(String(200))
+    author_date: Mapped[datetime] = mapped_column(UtcDateTime)
+    parent_count: Mapped[int] = mapped_column(Integer)
+    author_login: Mapped[str | None] = mapped_column(String(100))
+    author_is_bot: Mapped[bool] = mapped_column(Boolean)
+    committer_login: Mapped[str | None] = mapped_column(String(100))
+    seen_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class CommitOutcome(Base):
+    """What the rules decided for one commit. Never silently recomputed."""
+
+    __tablename__ = "commit_outcomes"
+
+    sha: Mapped[str] = mapped_column(ForeignKey("commit_events.sha"), primary_key=True)
+    rule_version: Mapped[int] = mapped_column(Integer)
+    counts: Mapped[bool] = mapped_column(Boolean)
+    reason: Mapped[str] = mapped_column(String(32))
+    local_day: Mapped[date] = mapped_column(Date, index=True)
+
+
+class RepositoryCommit(Base):
+    """A commit seen in a repository. A commit can be in several (forks), but counts once."""
+
+    __tablename__ = "repository_commits"
+
+    repo_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    sha: Mapped[str] = mapped_column(ForeignKey("commit_events.sha"), primary_key=True)
+
+
+class ScannedRepository(Base):
+    """A repository that has been scanned at least once, by GitHub's repository id."""
+
+    __tablename__ = "scanned_repositories"
+
+    repo_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(200))
+
+
+class BranchHead(Base):
+    """The last head SHA scanned on one branch. A branch whose head has not moved is skipped."""
+
+    __tablename__ = "branch_heads"
+
+    repo_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    head_sha: Mapped[str] = mapped_column(String(64))
+
+
+class SyncState(Base):
+    """A single row: when the last successful sync and the last full pass happened."""
+
+    __tablename__ = "sync_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    last_full_scan_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
