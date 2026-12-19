@@ -184,3 +184,9 @@ def test_current_user_with_a_rejected_token_raises_token_rejected() -> None:
 def test_current_user_without_a_login_is_an_error() -> None:
     with pytest.raises(GitHubError):
         failing(httpx.Response(200, json={"id": 1})).current_user()
+
+
+@pytest.mark.parametrize("login", ["", "a" * 40, "player\x1b[31m", "two words"])
+def test_current_user_with_an_unexpected_login_is_an_error(login: str) -> None:
+    with pytest.raises(GitHubError):
+        failing(httpx.Response(200, json={"login": login})).current_user()

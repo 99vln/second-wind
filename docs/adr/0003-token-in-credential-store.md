@@ -19,11 +19,13 @@ started together with the window, not before.
 1. **Storage.** The token is stored with `keyring` under the service `second-wind` and the user
    name `github-token`. On Windows `keyring` uses Windows Credential Manager. There is exactly one
    token per Windows user. Errors from the credential store are reported by type only, so a
-   backend message can never carry the token.
+   backend message can never carry the token. File-based `keyring` backends (the
+   `keyrings.alt` package) are refused, because they would write the token to a file.
 2. **Setting it.** Until the window has a setup screen, the token is managed with three
    commands:
    - `python -m second_wind token set` asks for the token with hidden input (`getpass`), checks
-     it, and only then saves it. A token that fails any check is not saved, and a token saved
+     it, and only then saves it. If the input cannot be hidden (no terminal), it stops before
+     reading anything. A token that fails any check is not saved, and a token saved
      earlier stays as it was.
    - `python -m second_wind token status` checks the saved token with GitHub and shows its
      owner and expiry date.
@@ -36,7 +38,8 @@ started together with the window, not before.
 4. **The player's login comes from the token.** `GET /user` returns the login of the token's
    owner. The app asks for it when it starts syncing instead of storing a login the player types,
    so the login always matches the token and cannot be misspelled. It costs one request per app
-   start.
+   start. A login that is not a valid GitHub login (letters, digits and hyphens, at most 39) is
+   treated as an unexpected answer.
 5. **Nothing else changes yet.** The token is never printed, logged, written to a file or put in
    an exception, and only `Authorization` headers carry it ([ADR-0002](0002-recognise-commits-per-repository.md)).
    The data folder, the dragon's birth before hatching and the sync loop thread are decided

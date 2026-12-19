@@ -162,3 +162,17 @@ def test_token_set_cancelled_at_the_prompt_saves_nothing(run: Run, interruption)
     assert run("token", "set") == 1
     assert run.store.get() is None
     assert run.github.requests == []
+
+
+def test_token_set_refuses_input_that_would_be_echoed(run: Run) -> None:
+    import getpass
+    import warnings
+
+    def echoing(_prompt: str) -> str:
+        warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning, stacklevel=1)
+        return FINE_GRAINED_TOKEN
+
+    run.read_secret = echoing  # type: ignore[method-assign]
+    assert run("token", "set") == 1
+    assert run.store.get() is None
+    assert run.github.requests == []

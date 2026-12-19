@@ -70,3 +70,14 @@ def test_credential_store_failures_never_carry_the_token(action: str) -> None:
     assert FINE_GRAINED_TOKEN not in str(error.value)
     assert error.value.__cause__ is None
     assert error.value.__suppress_context__
+
+
+def test_a_file_based_credential_store_is_refused() -> None:
+    class PlaintextKeyring(MemoryKeyring):
+        pass
+
+    PlaintextKeyring.__module__ = "keyrings.alt.file"
+    vault = PlaintextKeyring()
+    with pytest.raises(TokenStorageError):
+        TokenStore(vault).set(FINE_GRAINED_TOKEN)
+    assert vault.items == {}

@@ -6,6 +6,7 @@ For now the app has only the ``token`` commands, which save, check and remove th
 
 import argparse
 import getpass
+import warnings
 from collections.abc import Callable, Sequence
 from datetime import datetime
 
@@ -75,7 +76,12 @@ def token_set(
     store: TokenStore, make_client: ClientFactory, read_secret: Callable[[str], str], out: Output
 ) -> int:
     try:
-        token = check_token_format(read_secret(copy.ACCESS_PROMPT))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            token = check_token_format(read_secret(copy.ACCESS_PROMPT))
+    except getpass.GetPassWarning:
+        out(copy.ACCESS_NEEDS_TERMINAL)
+        return 1
     except (EOFError, KeyboardInterrupt):
         out(copy.ACCESS_NOT_SAVED_CANCELLED)
         return 1

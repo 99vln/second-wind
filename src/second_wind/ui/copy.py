@@ -5,8 +5,11 @@ ACCESS_NOT_FINE_GRAINED = (
     "That is not a fine-grained token. Second Wind needs a fine-grained personal access token "
     "with read-only access to Contents and Metadata. Its name starts with github_pat_."
 )
+ACCESS_NEEDS_TERMINAL = (
+    "Run this command in a terminal window, so the token can be typed hidden. Nothing was saved."
+)
 ACCESS_NOT_SAVED_CANCELLED = "Cancelled. Nothing was saved."
-ACCESS_SAVED = "Saved the token for @{login} in Windows Credential Manager."
+ACCESS_SAVED = "Saved the token for @{login} in the credential store (Windows Credential Manager)."
 ACCESS_EXPIRES = "The token expires on {date}."
 ACCESS_NO_EXPIRY = (
     "This token has no expiry date. A token with an expiry date is safer; Second Wind reminds "

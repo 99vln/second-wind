@@ -13,6 +13,7 @@ from keyring.errors import PasswordDeleteError
 SERVICE = "second-wind"
 ACCOUNT = "github-token"
 
+_PLAINTEXT_BACKENDS = ("keyrings.alt",)
 _FINE_GRAINED = re.compile(r"github_pat_[A-Za-z0-9_]+")
 
 
@@ -42,11 +43,19 @@ class TokenStore:
         self._backend = backend
 
     def _vault(self) -> KeyringBackend:
-        return self._backend if self._backend is not None else keyring.get_keyring()
+        vault = self._backend if self._backend is not None else keyring.get_keyring()
+        if type(vault).__module__.startswith(_PLAINTEXT_BACKENDS):
+            # keyrings.alt keeps secrets in files, which ADR-0001 rules out.
+            raise TokenStorageError(
+                f"Refused a file-based credential store ({type(vault).__name__})"
+            )
+        return vault
 
     def get(self) -> str | None:
         try:
             return self._vault().get_password(SERVICE, ACCOUNT)
+        except TokenStorageError:
+            raise
         except Exception as error:
             raise TokenStorageError(_describe(error, "read")) from None
 
@@ -54,6 +63,8 @@ class TokenStore:
         token = check_token_format(token)
         try:
             self._vault().set_password(SERVICE, ACCOUNT, token)
+        except TokenStorageError:
+            raise
         except Exception as error:
             raise TokenStorageError(_describe(error, "write")) from None
 
@@ -66,6 +77,8 @@ class TokenStore:
             vault.delete_password(SERVICE, ACCOUNT)
         except PasswordDeleteError:
             return False
+        except TokenStorageError:
+            raise
         except Exception as error:
             raise TokenStorageError(_describe(error, "update")) from None
         return True
