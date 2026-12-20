@@ -23,13 +23,13 @@ started together with the window, not before.
    `keyrings.alt` package) are refused, because they would write the token to a file.
 2. **Setting it.** Until the window has a setup screen, the token is managed with three
    commands:
-   - `python -m second_wind token set` asks for the token with hidden input (`getpass`), checks
-     it, and only then saves it. If the input cannot be hidden (no terminal), it stops before
-     reading anything. A token that fails any check is not saved, and a token saved
+   - `uv run python -m second_wind token set` asks for the token with hidden input (`getpass`),
+     checks it, and only then saves it. If the input cannot be hidden (no terminal), it stops
+     before reading anything. A token that fails any check is not saved, and a token saved
      earlier stays as it was.
-   - `python -m second_wind token status` checks the saved token with GitHub and shows its
-     owner and expiry date.
-   - `python -m second_wind token clear` removes it.
+   - `uv run python -m second_wind token status` checks the saved token with GitHub and shows
+     its owner and expiry date.
+   - `uv run python -m second_wind token clear` removes it.
 3. **Checks before saving.** The token must look like a fine-grained personal access token
    (`github_pat_` followed by letters, digits and underscores). Classic tokens (`ghp_`) are
    refused because they cannot be limited to read-only access to Contents and Metadata. GitHub
