@@ -17,17 +17,17 @@ ACCESS_NO_EXPIRY = (
 )
 ACCESS_REJECTED_ON_SET = (
     "GitHub did not accept this token. Check that it is copied whole and has not expired, "
-    "then run: python -m second_wind token set"
+    "then run: uv run python -m second_wind token set"
 )
 GITHUB_UNREACHABLE = "GitHub could not be reached. Check the connection and try again."
 GITHUB_RATE_LIMITED = "GitHub asked to wait a little. Try again in a few minutes."
 GITHUB_UNEXPECTED = "GitHub gave an unexpected answer. Try again in a few minutes."
 STORE_FAILED = "{reason}. Nothing was changed."
-ACCESS_MISSING = "No token is saved yet. Add one with: python -m second_wind token set"
+ACCESS_MISSING = "No token is saved yet. Add one with: uv run python -m second_wind token set"
 ACCESS_STATUS = "A token for @{login} is saved."
 ACCESS_STATUS_REJECTED = (
     "GitHub no longer accepts the saved token. It may have expired or been revoked. "
-    "Create a new one and run: python -m second_wind token set"
+    "Create a new one and run: uv run python -m second_wind token set"
 )
 ACCESS_CLEARED = "Removed the saved token."
 ACCESS_NOT_SAVED = "No token was saved."
