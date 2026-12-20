@@ -4,6 +4,7 @@ The token is sent only in the ``Authorization`` header. It is never logged, put 
 included in an exception message.
 """
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -18,6 +19,8 @@ API_URL = "https://api.github.com"
 API_VERSION = "2022-11-28"
 PAGE_SIZE = 100
 TIMEOUT_SECONDS = 30.0
+_LOGIN = re.compile(r"[A-Za-z0-9-]{1,39}")
+"""A GitHub login. Checked before it is shown, so no control characters reach the terminal."""
 
 
 class GitHubError(Exception):
@@ -188,6 +191,17 @@ class GitHubClient:
             if not next_link:
                 return
             response = self._get(next_link)
+
+    def current_user(self) -> str:
+        """The login of the account that owns the token (``GET /user``)."""
+        try:
+            data = self._get("/user").json()
+        except ValueError:
+            data = None
+        login = data.get("login") if isinstance(data, dict) else None
+        if not isinstance(login, str) or not _LOGIN.fullmatch(login):
+            raise GitHubError(200, "/user")
+        return login
 
     def list_repositories(self) -> Iterator[Repository]:
         """Every repository the token can read, most recently pushed first."""
