@@ -30,12 +30,13 @@ A commit feeds the dragon if:
   your token can read, on any branch. A commit written by an AI assistant and committed by you
   counts;
 - it is not from a bot and not a merge commit created by GitHub's web interface;
-- it was made after the current dragon was born, and its date is not in the future;
+- it was made at or after the moment the current egg was laid, and its date is not in the future;
 - it has not been counted before (each commit counts once).
 
 A commit counts on the local day it was made, even if the app only sees it later (for example,
 when you commit on another computer and turn this PC on days later). Once eaten, it stays eaten:
-rebases, force-pushes or deleted branches never take food back.
+rebases, force-pushes or deleted branches never take food back. A commit found only after a
+dragon's death was recorded does not bring it back (see "Death is final" below).
 
 The game does not try to stop gaming the rules. A rebase, a cherry-pick or a squash merge makes
 new commits, and they count too. Keeping the dragon alive honestly is your choice.
@@ -44,18 +45,28 @@ new commits, and they count too. Keeping the dragon alive honestly is your choic
 
 | State | When | What you see |
 | --- | --- | --- |
-| Egg | Fresh install or after a death | An egg waits; your first counted commit hatches it and you name the dragon |
-| Happy | Fed recently | Big orange flame, idle animation |
+| Egg | Fresh install or after a death | An egg waits as long as it takes; your first counted commit hatches it and you name the dragon. An egg never gets hungry, sick or dies |
+| Happy | Less than 2 dragon days (32 awake hours) since the last commit, and not sick | Big orange flame, idle animation |
 | Eating | A commit was just counted | Eating animation |
-| Sleeping | Night, local time | Asleep; hunger does not advance at night |
-| Hungry | 2 days without commits | Smaller flame; 1 commit feeds it back to happy |
-| Sick | 5 days without commits | Weak grey flame; each commit stops the decline, 3 commits in one day cure it |
-| Dead | 10 days without commits | Moves to the memorial; a new egg appears |
+| Sleeping | Night, 23:00 to 07:00 local time | Asleep; hunger does not advance at night |
+| Hungry | 2 dragon days (32 awake hours) without commits, and not sick | Smaller flame; 1 commit feeds it back to happy |
+| Sick | 5 dragon days (80 awake hours) without commits | Weak grey flame; each commit stops the decline, and 3 commits in one day cure it |
+| Dead | 10 dragon days (160 awake hours) without commits | Moves to the memorial; a new egg appears |
 | Hibernating | Vacation mode | Asleep, nothing advances, nothing is lost |
 | Lost contact | GitHub cannot be reached or the token expired | A distinct look, never confused with hunger |
 
+- **Awake hours:** hunger counts only the hours the dragon is awake, from 07:00 to 23:00 local
+  time, so one dragon day is 16 awake hours. Every counted commit sets the count back to zero.
+  The count goes on while the PC is off.
+- **Sickness stays:** a sick dragon stays sick after a commit until it eats 3 commits on the
+  same local day, all made at or after the moment it fell sick. Until then, each commit still
+  stops the decline.
+- **Death is final:** the app records a death after a successful sync that started after it;
+  until then the dragon shows its last confirmed state. From then on, no commit found later, no
+  change of time zone and no change to the rules brings the dragon back. The next egg is laid
+  at the moment of death, so commits made from that moment on hatch the next dragon.
 - **Growth:** egg, hatchling, young, adult, elder, by level.
-- **Age:** 1 day alive = 1 dragon year ("Ember lived to 238 years").
+- **Age:** 1 full day (24 hours) alive = 1 dragon year ("Ember lived to 238 years").
 - **Vacation mode:** announced in advance, limited days per month.
 - **Lost contact:** the app warns 7 days before the token expires. When contact returns, missed
   commits are counted on the days they were made.
