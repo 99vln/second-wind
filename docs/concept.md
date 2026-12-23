@@ -34,9 +34,10 @@ A commit feeds the dragon if:
 - it has not been counted before (each commit counts once).
 
 A commit counts on the local day it was made, even if the app only sees it later (for example,
-when you commit on another computer and turn this PC on days later). Once eaten, it stays eaten:
-rebases, force-pushes or deleted branches never take food back. A commit found only after a
-dragon's death was recorded does not bring it back (see "Death is final" below).
+when you commit on another computer and turn this PC on days later). A commit dated ahead counts
+once that time arrives, on the day it is dated. Once eaten, it stays eaten: rebases, force-pushes
+or deleted branches never take food back. A commit found only after a dragon's death was recorded
+does not bring it back (see "Death is final" below).
 
 The game does not try to stop gaming the rules. A rebase, a cherry-pick or a squash merge makes
 new commits, and they count too. Keeping the dragon alive honestly is your choice.
@@ -98,7 +99,8 @@ new commits, and they count too. Keeping the dragon alive honestly is your choic
 - Works with multiple monitors and display scaling, remembers its position, never steals focus,
   and pauses its animation when the screen is locked or a full-screen app is running.
 - Works offline: it shows the last known state and catches up later.
-- Light on resources: under 150 MB of RAM, under 1% CPU on average, under 10 MB of data per year.
+- Light on resources: under 150 MB of RAM, under 1% CPU on average, under 10 MB of stored
+  data per year.
 
 ## Your data
 

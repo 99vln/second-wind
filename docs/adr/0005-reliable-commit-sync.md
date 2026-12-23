@@ -91,9 +91,10 @@ Because a moved branch is now read in full, the sync also bounds what it accepts
 - A moved branch costs one page per 100 commits made by the player since the egg was laid, per
   list. A sync with nothing new is still one request.
 - Measured with an in-memory GitHub, re-reading one branch takes 0.4 s of CPU for 1,000 commits
-  and 4 s for 10,000, and the database does not grow. Network traffic grows with the history and
-  was not measured. The [game design](../concept.md#on-the-desktop) budgets "10 MB of data per
-  year": as stored data this holds, as network traffic it would not.
+  and 4 s for 10,000, and the database does not grow: 10,000 stored commits take about 4.3 MB.
+  The [game design](../concept.md#on-the-desktop) budgets under 10 MB of stored data per year,
+  which re-reading does not add to. Network traffic grows with the history, is outside that
+  budget and was not measured.
 - A branch with more than 10,000 such commits in one list makes its repository fail at every
   sync, and new commits on that branch are not counted.
 - A repository that always fails keeps the sync partial, so the last successful sync does not
