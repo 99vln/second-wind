@@ -200,17 +200,30 @@ def _raw_commit(row: CommitEvent) -> RawCommit:
 
 
 def _outcome(
-    sha: bytes, counts: bytes, reason: bytes, local_day: bytes, rule_version: bytes
+    sha: bytes | None,
+    counts: bytes,
+    reason: bytes | None,
+    local_day: bytes | None,
+    rule_version: bytes,
 ) -> Outcome:
+    # The columns are NOT NULL, so only a damaged file holds a null. ``int`` refuses it by itself.
+    if sha is None or reason is None or local_day is None:
+        raise ValueError("a stored value is missing")
     day_text = local_day.decode()
     day = date.fromisoformat(day_text)
     # ``fromisoformat`` also takes forms never stored here, such as the digits of an integer.
     if day.isoformat() != day_text:
         raise ValueError("not a stored date")
+    counted = int(counts)
+    why = Reason(reason.decode())
+    # Under version 1 of the rules, ``counts`` is the one reason that feeds. If another version
+    # lets more reasons count, this check has to look at ``rule_version``.
+    if counted not in (0, 1) or bool(counted) != (why is Reason.COUNTS):
+        raise ValueError("counts does not match the reason")
     return Outcome(
         sha=sha.decode(),
-        counts=bool(int(counts)),
-        reason=Reason(reason.decode()),
+        counts=bool(counted),
+        reason=why,
         local_day=day,
         rule_version=int(rule_version),
     )

@@ -320,3 +320,43 @@ def test_healthy_outcomes_are_returned_by_local_day_with_their_types(tmp_path: P
     assert all(type(outcome.counts) is bool for outcome in outcomes)
     assert all(type(outcome.reason) is Reason for outcome in outcomes)
     assert all(type(outcome.local_day) is date for outcome in outcomes)
+
+
+ALLOW_NULLS = (
+    "CREATE TABLE nullable (sha TEXT, rule_version INTEGER, counts INTEGER, reason TEXT,"
+    " local_day TEXT)",
+    "INSERT INTO nullable SELECT sha, rule_version, counts, reason, local_day FROM commit_outcomes",
+    "DROP TABLE commit_outcomes",
+    "ALTER TABLE nullable RENAME TO commit_outcomes",
+)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param([one_damaged_row("counts", "2")], id="counts-two"),
+        pytest.param([one_damaged_row("counts", "-1")], id="counts-negative"),
+        pytest.param([one_damaged_row("counts", "0")], id="not-counted-with-reason-counts"),
+        pytest.param([one_damaged_row("reason", "'bot'")], id="counted-with-reason-bot"),
+        pytest.param([*ALLOW_NULLS, one_damaged_row("sha", "NULL")], id="sha-null"),
+        pytest.param([*ALLOW_NULLS, one_damaged_row("reason", "NULL")], id="reason-null"),
+        pytest.param([*ALLOW_NULLS, one_damaged_row("local_day", "NULL")], id="local-day-null"),
+    ],
+)
+def test_an_implausible_or_null_outcome_row_raises_the_same_fixed_error(
+    tmp_path: Path, damage: list[str]
+) -> None:
+    path = tmp_path / "game.db"
+    database_with_valid_outcomes(path)
+    break_a_reference(path, *damage)
+
+    with pytest.raises(Exception) as failure:  # noqa: PT011
+        read_outcomes(create_engine(f"sqlite:///{path}"))
+
+    error = failure.value
+    assert type(error).__name__ == "UnreadableOutcomeError", f"raised {error!r}"
+    # A damaged 2 or -1 cannot be searched for in a traceback, so the whole message is fixed.
+    assert str(error) == "a stored commit outcome cannot be read"
+    assert f"{1:040d}" not in "".join(traceback.format_exception(error))
+    assert error.__context__ is None
+    assert error.__cause__ is None
