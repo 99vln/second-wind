@@ -60,6 +60,8 @@ class Interrupted(Exception):
 
 def query(path: Path, sql: str) -> list[tuple]:
     with closing(sqlite3.connect(path)) as db:
+        # Damaged text is read too: each invalid byte keeps its own value, so rows still compare.
+        db.text_factory = lambda raw: raw.decode("utf-8", errors="surrogateescape")
         return db.execute(sql).fetchall()
 
 
