@@ -3,6 +3,11 @@
 - Status: Accepted
 - Date: 2026-12-18
 
+> Superseded in part by [ADR-0005](0005-reliable-commit-sync.md): choosing repositories by the
+> time of the last successful sync (step 1), stopping a commit list at the first stored commit
+> (step 3), and relying on an unmoved last successful sync to cover the same ground again,
+> including for the daily full pass (step 5). The rest of this ADR still applies.
+
 ## Context
 
 The dragon eats the player's commits ([game design](../concept.md#what-counts-as-a-commit)). A

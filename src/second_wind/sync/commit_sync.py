@@ -1,4 +1,4 @@
-"""One sync: finds the player's new commits on GitHub and stores them as events (ADR-0002)."""
+"""One sync: finds the player's new commits on GitHub and stores them (ADR-0002, ADR-0005)."""
 
 import logging
 from collections.abc import Iterable
@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from second_wind.core.clock import Clock
 from second_wind.core.commits import Outcome, RawCommit, interpret
-from second_wind.core.sync_state import SyncCursor
+from second_wind.core.sync_state import RepositoryProgress, SyncCursor
 from second_wind.sync.github import Branch, GitHubClient, GitHubError, Repository
 
 log = logging.getLogger(__name__)
@@ -22,25 +22,33 @@ class CommitStore(Protocol):
 
     def cursor(self) -> SyncCursor: ...
 
-    def mark_success(self, at: datetime, *, full_scan: bool) -> None: ...
+    def mark_success(self, at: datetime) -> None: ...
 
-    def is_scanned(self, repo_id: int) -> bool: ...
+    def mark_full_scan(self, at: datetime) -> None: ...
+
+    def progress(self, repo_id: int) -> RepositoryProgress | None: ...
+
+    def forget_progress(self, repo_id: int) -> None: ...
+
+    def due_future_commits(self, now: datetime) -> list[RawCommit]: ...
+
+    def judge_future_commits(self, outcomes: Iterable[Outcome]) -> None: ...
 
     def branch_heads(self, repo_id: int) -> dict[str, str]: ...
-
-    def known_shas(self, repo_id: int, shas: Iterable[str]) -> set[str]: ...
 
     def save_branch(
         self,
         *,
         repo_id: int,
         branch: str,
-        head_sha: str,
+        head_sha: str | None,
         commits: Iterable[tuple[RawCommit, Outcome]],
         seen_at: datetime,
     ) -> int: ...
 
-    def finish_repository(self, repo_id: int, full_name: str, branches: Iterable[str]) -> None: ...
+    def finish_repository(
+        self, repo_id: int, full_name: str, branches: Iterable[str], pushed_at: datetime | None
+    ) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -52,6 +60,8 @@ class SyncReport:
     repositories_scanned: int = 0
     branches_scanned: int = 0
     new_commits: int = 0
+    skipped_items: int = 0
+    """Listed items that could not be read. A commit in both lists counts twice."""
     failed_repositories: tuple[str, ...] = field(default_factory=tuple)
     token_expires_at: datetime | None = None
 
@@ -61,17 +71,18 @@ class SyncReport:
 
 
 def is_full_scan_due(cursor: SyncCursor, now: datetime, tz: ZoneInfo) -> bool:
-    """The first sync of each local day scans every repository, whatever its ``pushed_at``."""
+    """The first sync of each local day scans every repository, whatever its ``pushed_at``.
+
+    A last full pass in the future means the PC's clock was ahead, so a pass is due too.
+    """
     last = cursor.last_full_scan_at
-    return last is None or last.astimezone(tz).date() < now.astimezone(tz).date()
+    return last is None or last > now or last.astimezone(tz).date() < now.astimezone(tz).date()
 
 
-def needs_scan(repo: Repository, cursor: SyncCursor, *, scanned: bool, full_scan: bool) -> bool:
-    """A repository is scanned if it is new, was pushed since the last good sync, or on a
-    full pass."""
-    if full_scan or not scanned or cursor.last_success_at is None:
-        return True
-    return repo.pushed_at is not None and repo.pushed_at > cursor.last_success_at
+def needs_scan(repo: Repository, progress: RepositoryProgress | None, *, full_scan: bool) -> bool:
+    """A repository is scanned if it has no progress (new, or failed last time), if GitHub
+    reports another ``pushed_at``, or on a full pass. The PC's clock plays no part."""
+    return full_scan or progress is None or progress.pushed_at != repo.pushed_at
 
 
 class CommitSync:
@@ -93,85 +104,118 @@ class CommitSync:
         self._login = player_login
         self._birth = birth
         self._tz = tz
+        self._skipped_items = 0
 
     def run_once(self) -> SyncReport:
         """Run one sync.
 
         ``TokenRejected``, ``RateLimited`` and ``GitHubUnreachable`` stop the whole sync and are
-        raised to the caller. An error that concerns one repository skips that repository and
-        the others carry on. Only a sync with no errors moves the last successful sync time, so
-        the next one covers the same ground again; branches already stored are not re-read.
+        raised to the caller. An error that concerns one branch or one repository does not stop
+        the others; that repository is marked failed and tried again at the next sync. Only a
+        sync with no errors moves the last successful sync time.
         """
         started_at = self._clock.now()
+        self._skipped_items = 0
         cursor = self._store.cursor()
         full_scan = is_full_scan_due(cursor, started_at, self._tz)
+        # From the database alone, so it happens even when GitHub cannot be reached.
+        self._judge_due_commits(started_at)
 
         repos_scanned = branches_scanned = new_commits = 0
         failed: list[str] = []
         for repo in self._client.list_repositories():
-            scanned = self._store.is_scanned(repo.id)
-            if not needs_scan(repo, cursor, scanned=scanned, full_scan=full_scan):
+            if not needs_scan(repo, self._store.progress(repo.id), full_scan=full_scan):
                 continue
             try:
-                branches, commits = self._scan_repository(repo)
-            except GitHubError as error:
-                log.warning("Skipped %s: GitHub answered %s", repo.full_name, error.status_code)
+                branches, commits, errors = self._scan_repository(repo)
+            except GitHubError as error:  # The branch list itself failed.
+                branches, commits, errors = 0, 0, [error]
+            branches_scanned += branches
+            new_commits += commits
+            if errors:
+                for error in errors:
+                    log.warning("Failed to read %s: %s", repo.full_name, error)
+                self._store.forget_progress(repo.id)
                 failed.append(repo.full_name)
                 continue
             repos_scanned += 1
-            branches_scanned += branches
-            new_commits += commits
 
+        if full_scan:
+            self._store.mark_full_scan(started_at)
         if not failed:
-            self._store.mark_success(started_at, full_scan=full_scan)
+            self._store.mark_success(started_at)
         return SyncReport(
             started_at=started_at,
             full_scan=full_scan,
             repositories_scanned=repos_scanned,
             branches_scanned=branches_scanned,
             new_commits=new_commits,
+            skipped_items=self._skipped_items,
             failed_repositories=tuple(failed),
             token_expires_at=self._client.token_expires_at,
         )
 
-    def _scan_repository(self, repo: Repository) -> tuple[int, int]:
-        """Scan every new or moved branch. Returns (branches scanned, new commits)."""
+    def _count_skipped(self) -> None:
+        self._skipped_items += 1
+
+    def _judge(self, commit: RawCommit, now: datetime) -> Outcome:
+        return interpret(commit, player_login=self._login, birth=self._birth, now=now, tz=self._tz)
+
+    def _judge_due_commits(self, now: datetime) -> None:
+        """Judge again the commits that were in the future and no longer are."""
+        due = self._store.due_future_commits(now)
+        self._store.judge_future_commits([self._judge(commit, now) for commit in due])
+
+    def _scan_repository(self, repo: Repository) -> tuple[int, int, list[GitHubError]]:
+        """Scan every new or moved branch, going on past the ones that fail.
+
+        Returns (branches scanned, new commits, errors). The repository's progress is saved
+        only when there are none.
+        """
         branches = self._client.list_branches(repo)
         known_heads = self._store.branch_heads(repo.id)
         scanned = new = 0
+        errors: list[GitHubError] = []
         for branch in branches:
             if known_heads.get(branch.name) == branch.head_sha:
                 continue
-            new += self._scan_branch(repo, branch)
+            try:
+                new += self._scan_branch(repo, branch)
+            except GitHubError as error:
+                errors.append(error)
+                continue
             scanned += 1
-        self._store.finish_repository(repo.id, repo.full_name, (b.name for b in branches))
-        return scanned, new
+        if not errors:
+            self._store.finish_repository(
+                repo.id, repo.full_name, (b.name for b in branches), repo.pushed_at
+            )
+        return scanned, new, errors
 
     def _scan_branch(self, repo: Repository, branch: Branch) -> int:
-        """Read the player's commits on one branch, as author and as committer.
+        """Read the player's commits on one branch since the egg, as author and as committer.
 
-        Each list stops at the first commit already stored for this repository before this
-        branch was scanned. Nothing is stored until both lists are read, so a list never stops
-        early on a commit that the other list found in the same scan.
+        Both lists are read to the end: a merge can place older commits after stored ones.
+        Nothing is stored until both are read. If an item was skipped, the new head is not
+        stored, so the branch is read again when its repository is next scanned.
         """
         found: dict[str, RawCommit] = {}
+        skipped_before = self._skipped_items
         for role in ROLES:
             for commit in self._client.list_commits(
-                repo, branch, role=role, login=self._login, since=self._birth
+                repo,
+                branch,
+                role=role,
+                login=self._login,
+                since=self._birth,
+                on_skipped=self._count_skipped,
             ):
-                if self._store.known_shas(repo.id, [commit.sha]):
-                    break
                 found.setdefault(commit.sha, commit)
 
         now = self._clock.now()
-        pairs: list[tuple[RawCommit, Outcome]] = [
-            (c, interpret(c, player_login=self._login, birth=self._birth, now=now, tz=self._tz))
-            for c in found.values()
-        ]
         return self._store.save_branch(
             repo_id=repo.id,
             branch=branch.name,
-            head_sha=branch.head_sha,
-            commits=pairs,
+            head_sha=branch.head_sha if self._skipped_items == skipped_before else None,
+            commits=[(commit, self._judge(commit, now)) for commit in found.values()],
             seen_at=now,
         )
