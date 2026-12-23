@@ -41,7 +41,7 @@ class CommitStore(Protocol):
         *,
         repo_id: int,
         branch: str,
-        head_sha: str,
+        head_sha: str | None,
         commits: Iterable[tuple[RawCommit, Outcome]],
         seen_at: datetime,
     ) -> int: ...
@@ -60,6 +60,8 @@ class SyncReport:
     repositories_scanned: int = 0
     branches_scanned: int = 0
     new_commits: int = 0
+    skipped_items: int = 0
+    """Listed items that could not be read. A commit in both lists counts twice."""
     failed_repositories: tuple[str, ...] = field(default_factory=tuple)
     token_expires_at: datetime | None = None
 
@@ -102,6 +104,7 @@ class CommitSync:
         self._login = player_login
         self._birth = birth
         self._tz = tz
+        self._skipped_items = 0
 
     def run_once(self) -> SyncReport:
         """Run one sync.
@@ -112,6 +115,7 @@ class CommitSync:
         moves the last successful sync time.
         """
         started_at = self._clock.now()
+        self._skipped_items = 0
         cursor = self._store.cursor()
         full_scan = is_full_scan_due(cursor, started_at, self._tz)
         # From the database alone, so it happens even when GitHub cannot be reached.
@@ -143,9 +147,13 @@ class CommitSync:
             repositories_scanned=repos_scanned,
             branches_scanned=branches_scanned,
             new_commits=new_commits,
+            skipped_items=self._skipped_items,
             failed_repositories=tuple(failed),
             token_expires_at=self._client.token_expires_at,
         )
+
+    def _count_skipped(self) -> None:
+        self._skipped_items += 1
 
     def _judge(self, commit: RawCommit, now: datetime) -> Outcome:
         return interpret(commit, player_login=self._login, birth=self._birth, now=now, tz=self._tz)
@@ -174,12 +182,19 @@ class CommitSync:
         """Read the player's commits on one branch since the egg, as author and as committer.
 
         Both lists are read to the end: a merge can place older commits after stored ones.
-        Nothing is stored until both are read.
+        Nothing is stored until both are read. If an item was skipped, the new head is not
+        stored, so the branch is read again when its repository is next scanned.
         """
         found: dict[str, RawCommit] = {}
+        skipped_before = self._skipped_items
         for role in ROLES:
             for commit in self._client.list_commits(
-                repo, branch, role=role, login=self._login, since=self._birth
+                repo,
+                branch,
+                role=role,
+                login=self._login,
+                since=self._birth,
+                on_skipped=self._count_skipped,
             ):
                 found.setdefault(commit.sha, commit)
 
@@ -187,7 +202,7 @@ class CommitSync:
         return self._store.save_branch(
             repo_id=repo.id,
             branch=branch.name,
-            head_sha=branch.head_sha,
+            head_sha=branch.head_sha if self._skipped_items == skipped_before else None,
             commits=[(commit, self._judge(commit, now)) for commit in found.values()],
             seen_at=now,
         )

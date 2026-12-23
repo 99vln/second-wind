@@ -46,7 +46,12 @@ No game number changes, so `RULE_VERSION` stays at 1.
 
 Because a moved branch is now read in full, the sync also bounds what it accepts from GitHub:
 
-- A commit with an unusable shape is skipped with a warning; the others are read.
+- A commit with an unusable shape is skipped with a warning; the others are read and saved, but
+  the branch's new head is not. The repository's progress is saved as usual, so the branch is
+  read again at the next push to the repository and at the daily full pass, not at every sync.
+  The sync report says how many items were skipped.
+- A commit list that has items and not one usable is an error for that repository, and nothing
+  of that branch is saved.
 - An unusable response for one repository (broken JSON, a wrong type, a body that cannot be
   decoded, a redirect) is an error for that repository only. An unusable repository list, or an
   unusable entry in it, ends the sync with an error.
@@ -90,5 +95,11 @@ Because a moved branch is now read in full, the sync also bounds what it accepts
 - A repository that always fails keeps the sync partial, so the last successful sync does not
   move. Under ADR-0004 rule 9 no death is recorded while that lasts. Whether such a repository
   should stop blocking after a while must be decided before the cycle that records deaths.
-- A skipped commit is read again only when its branch moves.
+- A skipped commit is not lost while its branch still has it: it counts at the first read in
+  which GitHub's answer is usable.
+- A list whose only commit is unreadable for good keeps its repository in error, so the last
+  successful sync does not move and, under ADR-0004 rule 9, no death is recorded. Branches listed
+  after it in that repository are not read while this lasts.
+- A list with some unreadable commits and some usable ones does not make the sync partial, so the
+  last successful sync moves and a death could be recorded before the skipped commit is read.
 - The database gains the stored `pushed_at` of each repository.

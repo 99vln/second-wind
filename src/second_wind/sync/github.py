@@ -1,7 +1,8 @@
 """A small read-only client for the GitHub REST API endpoints chosen in ADR-0002.
 
 What GitHub answers is checked before it is used (ADR-0005): an unusable response raises
-``InvalidResponse``, and a commit with an unusable shape is skipped.
+``InvalidResponse``, and a commit with an unusable shape is skipped, unless its whole list is
+unusable, which is an ``InvalidResponse`` too.
 
 The token is sent only in the ``Authorization`` header. It is never logged, put in a URL or
 included in an exception message.
@@ -9,7 +10,7 @@ included in an exception message.
 
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import MAXYEAR, MINYEAR, UTC, datetime, timedelta
 from typing import Any, Literal
@@ -336,18 +337,30 @@ class GitHubClient:
         role: Literal["author", "committer"],
         login: str,
         since: datetime,
+        on_skipped: Callable[[], None] = lambda: None,
     ) -> Iterator[RawCommit]:
-        """The player's commits on one branch, newest first, as author or as committer."""
+        """The player's commits on one branch, newest first, as author or as committer.
+
+        An item with an unusable shape is skipped and reported to ``on_skipped``. A list with
+        items and not one usable raises ``InvalidResponse`` after its last page.
+        """
         params: dict[str, str | int] = {
             "sha": branch.head_sha,
             role: login,
             "since": since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        for page in self._pages(f"/repos/{repo.full_name}/commits", params):
+        path = f"/repos/{repo.full_name}/commits"
+        usable = skipped = 0
+        for page in self._pages(path, params):
             for item in page:
                 try:
                     commit = commit_from_json(item, repo)
                 except ValueError:
                     log.warning("Skipped a commit with an unusable shape in %s", repo.full_name)
+                    skipped += 1
+                    on_skipped()
                     continue
+                usable += 1
                 yield commit
+        if skipped and not usable:
+            raise InvalidResponse(200, path, "no commit in the list is usable")

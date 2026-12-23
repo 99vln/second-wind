@@ -246,6 +246,8 @@ class MalformedCommit(FakeCommit):
 
     def to_json(self) -> dict:
         item = super().to_json()
+        if not self.flaw:  # Mended: GitHub's answer is readable again.
+            return item
         if self.flaw == "null-commit-author":
             item["commit"]["author"] = None
         elif self.flaw == "missing-sha":
@@ -279,6 +281,136 @@ def test_a_commit_with_an_unusable_shape_is_skipped_with_a_warning(
     assert any(
         r.levelno == logging.WARNING and r.name.startswith("second_wind") for r in caplog.records
     )
+
+
+# --- Skipped commits are read again --------------------------------------------------------
+
+
+def unreadable(sha: str = "broken", **roles: str) -> MalformedCommit:
+    return MalformedCommit(sha, at(11), flaw="null-commit-author", **roles)
+
+
+def test_a_skipped_commit_counts_at_the_next_full_pass_without_a_new_push(world: World) -> None:
+    broken = unreadable()
+    commits = [broken, FakeCommit("good", at(10))]
+    world.github.add(FakeRepo(1, "player/game", at(17), {"main": commits}))
+    world.run()
+    assert world.counted() == {"good"}
+
+    broken.flaw = ""
+    world.clock.advance(timedelta(days=1))
+    report = world.run()
+
+    assert world.counted() == {"good", "broken"}
+    assert report.skipped_items == 0
+
+
+def test_a_branch_with_a_skipped_commit_is_not_read_again_ten_minutes_later(world: World) -> None:
+    commits = [unreadable(), FakeCommit("good", at(10))]
+    world.github.add(FakeRepo(1, "player/game", at(17), {"main": commits}))
+
+    first = world.run()
+
+    assert world.store.branch_heads(1) == {}
+    assert world.counted() == {"good"}
+    assert first.skipped_items > 0
+    assert first.succeeded
+
+    world.clock.advance(TEN_MINUTES)
+    second = world.run()
+    assert world.github.paths() == ["/user/repos"]
+    assert second.skipped_items == 0
+
+
+def test_a_branch_with_a_skipped_commit_is_read_again_at_a_push_to_another_branch(
+    world: World,
+) -> None:
+    broken = unreadable()
+    repo = world.github.add(
+        FakeRepo(1, "player/game", at(17), {"main": [broken, FakeCommit("good", at(10))]})
+    )
+    world.run()
+
+    broken.flaw = ""
+    world.clock.advance(TEN_MINUTES)
+    repo.branches["feat/x"] = [FakeCommit("feature", at(12))]
+    repo.pushed_at = world.clock.now()
+    report = world.run()
+
+    assert not report.full_scan
+    assert world.counted() == {"good", "broken", "feature"}
+
+
+def test_a_branch_keeps_its_older_head_when_the_new_read_skips_a_commit(world: World) -> None:
+    old = FakeCommit("old", at(9))
+    repo = world.github.add(FakeRepo(1, "player/game", at(17), {"main": [old]}))
+    first = world.run()
+
+    world.clock.advance(TEN_MINUTES)
+    repo.branches["main"] = [unreadable(), FakeCommit("new", at(10)), old]
+    repo.pushed_at = world.clock.now()
+    report = world.run()
+
+    assert world.store.branch_heads(1) == {"main": "old"}
+    assert world.counted() == {"old", "new"}
+    assert report.skipped_items > 0
+    assert first.skipped_items == 0
+
+
+@pytest.mark.parametrize(
+    ("unusable_roles", "usable_roles"),
+    [
+        ({"author": "friend"}, {"committer": "friend"}),
+        ({"committer": "friend"}, {"author": "friend"}),
+    ],
+    ids=["committer-list-unusable", "author-list-unusable"],
+)
+def test_a_commit_list_with_no_usable_item_is_an_error_and_saves_nothing_of_the_branch(
+    world: World, unusable_roles: dict[str, str], usable_roles: dict[str, str]
+) -> None:
+    # Each commit is in one list only, so one list is unusable and the other is fine.
+    commits = [unreadable(**unusable_roles), FakeCommit("usable", at(10), **usable_roles)]
+    world.github.add(FakeRepo(1, "player/bad", at(17), {"main": commits}))
+    world.github.add(one_commit_repo(2, "player/ok", at(16), "ok1"))
+
+    report = world.run()
+
+    assert report.failed_repositories == ("player/bad",)
+    assert world.counted() == {"ok1"}
+    assert [o.sha for o in world.store.outcomes()] == ["ok1"]
+    assert world.store.branch_heads(1) == {}
+    assert report.skipped_items > 0
+
+    world.clock.advance(TEN_MINUTES)
+    world.run()
+    assert "/repos/player/bad/branches" in world.github.paths()
+
+
+def test_a_list_is_judged_unusable_over_all_its_pages_not_page_by_page(tmp_path: Path) -> None:
+    world = World(tmp_path, page_size=1)
+    commits = [unreadable(), FakeCommit("good", at(10))]
+    world.github.add(FakeRepo(1, "player/game", at(17), {"main": commits}))
+
+    report = world.run()
+
+    assert report.succeeded
+    assert world.counted() == {"good"}
+    assert world.store.branch_heads(1) == {}
+
+
+def test_items_skipped_before_a_repository_fails_are_still_reported(world: World) -> None:
+    commits = [unreadable(), FakeCommit("good", at(10))]
+    world.github.add(FakeRepo(1, "player/game", at(17), {"main": commits}))
+
+    def fail_the_committer_list(request: httpx.Request) -> None:
+        if "committer" in request.url.params:
+            world.github.failures[request.url.path] = httpx.Response(404)
+
+    world.github.on_request = fail_the_committer_list
+    report = world.run()
+
+    assert report.failed_repositories == ("player/game",)
+    assert report.skipped_items > 0
 
 
 def broken_json() -> httpx.Response:

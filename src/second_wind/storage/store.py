@@ -91,11 +91,13 @@ class CommitStore:
         *,
         repo_id: int,
         branch: str,
-        head_sha: str,
+        head_sha: str | None,
         commits: Iterable[tuple[RawCommit, Outcome]],
         seen_at: datetime,
     ) -> int:
         """Store a scanned branch's commits and its new head, all or nothing.
+
+        With no ``head_sha`` the stored head stays as it was, so the branch is read again.
 
         A commit already stored (seen on another branch or repository) keeps its first event and
         outcome. Returns how many commits were new.
@@ -110,11 +112,12 @@ class CommitStore:
                     new += 1
                 if session.get(RepositoryCommit, (repo_id, commit.sha)) is None:
                     session.add(RepositoryCommit(repo_id=repo_id, sha=commit.sha))
-            head = session.get(BranchHead, (repo_id, branch))
-            if head is None:
-                session.add(BranchHead(repo_id=repo_id, name=branch, head_sha=head_sha))
-            else:
-                head.head_sha = head_sha
+            if head_sha is not None:
+                head = session.get(BranchHead, (repo_id, branch))
+                if head is None:
+                    session.add(BranchHead(repo_id=repo_id, name=branch, head_sha=head_sha))
+                else:
+                    head.head_sha = head_sha
         return new
 
     def finish_repository(
