@@ -7,7 +7,7 @@ from sqlalchemy import Engine, delete, select
 from sqlalchemy.orm import Session
 
 from second_wind.core.commits import Outcome, RawCommit, Reason
-from second_wind.core.sync_state import SyncCursor
+from second_wind.core.sync_state import RepositoryProgress, SyncCursor
 from second_wind.storage.models import (
     BranchHead,
     CommitEvent,
@@ -33,36 +33,58 @@ class CommitStore:
                 return SyncCursor(last_success_at=None, last_full_scan_at=None)
             return SyncCursor(state.last_success_at, state.last_full_scan_at)
 
-    def mark_success(self, at: datetime, *, full_scan: bool) -> None:
+    def mark_success(self, at: datetime) -> None:
         """Record a sync that finished without errors."""
         with Session(self._engine) as session, session.begin():
             state = session.get(SyncState, _STATE_ID) or SyncState(id=_STATE_ID)
             state.last_success_at = at
-            if full_scan:
-                state.last_full_scan_at = at
             session.add(state)
 
-    def is_scanned(self, repo_id: int) -> bool:
+    def mark_full_scan(self, at: datetime) -> None:
+        """Record a full pass that reached the end of the repository list."""
+        with Session(self._engine) as session, session.begin():
+            state = session.get(SyncState, _STATE_ID) or SyncState(id=_STATE_ID)
+            state.last_full_scan_at = at
+            session.add(state)
+
+    def progress(self, repo_id: int) -> RepositoryProgress | None:
         with Session(self._engine) as session:
-            return session.get(ScannedRepository, repo_id) is not None
+            repo = session.get(ScannedRepository, repo_id)
+            return None if repo is None else RepositoryProgress(repo.pushed_at)
+
+    def forget_progress(self, repo_id: int) -> None:
+        """Make the next sync read this repository again. Stored branch heads are kept."""
+        with Session(self._engine) as session, session.begin():
+            session.execute(delete(ScannedRepository).where(ScannedRepository.repo_id == repo_id))
+
+    def due_future_commits(self, now: datetime) -> list[RawCommit]:
+        """Commits judged as dated in the future whose time has arrived."""
+        with Session(self._engine) as session:
+            rows = session.scalars(
+                select(CommitEvent)
+                .join(CommitOutcome, CommitOutcome.sha == CommitEvent.sha)
+                .where(CommitOutcome.reason == Reason.FUTURE.value, CommitEvent.author_date <= now)
+            )
+            return [_raw_commit(row) for row in rows]
+
+    def judge_future_commits(self, outcomes: Iterable[Outcome]) -> None:
+        """Replace provisional ``future`` outcomes. Any other outcome is final and untouched.
+
+        The local day stays as first stored.
+        """
+        with Session(self._engine) as session, session.begin():
+            for outcome in outcomes:
+                row = session.get(CommitOutcome, outcome.sha)
+                if row is None or row.reason != Reason.FUTURE.value:
+                    continue
+                row.counts = outcome.counts
+                row.reason = outcome.reason.value
+                row.rule_version = outcome.rule_version
 
     def branch_heads(self, repo_id: int) -> dict[str, str]:
         with Session(self._engine) as session:
             rows = session.scalars(select(BranchHead).where(BranchHead.repo_id == repo_id))
             return {row.name: row.head_sha for row in rows}
-
-    def known_shas(self, repo_id: int, shas: Iterable[str]) -> set[str]:
-        """The SHAs among ``shas`` that are already stored for this repository."""
-        wanted = list(shas)
-        if not wanted:
-            return set()
-        with Session(self._engine) as session:
-            rows = session.scalars(
-                select(RepositoryCommit.sha).where(
-                    RepositoryCommit.repo_id == repo_id, RepositoryCommit.sha.in_(wanted)
-                )
-            )
-            return set(rows)
 
     def save_branch(
         self,
@@ -95,8 +117,10 @@ class CommitStore:
                 head.head_sha = head_sha
         return new
 
-    def finish_repository(self, repo_id: int, full_name: str, branches: Iterable[str]) -> None:
-        """Mark a repository scanned and forget the heads of branches that no longer exist.
+    def finish_repository(
+        self, repo_id: int, full_name: str, branches: Iterable[str], pushed_at: datetime | None
+    ) -> None:
+        """Save a repository's progress and forget the heads of branches that no longer exist.
 
         Commits eaten from a deleted branch stay eaten.
         """
@@ -109,9 +133,10 @@ class CommitStore:
             )
             repo = session.get(ScannedRepository, repo_id)
             if repo is None:
-                session.add(ScannedRepository(repo_id=repo_id, full_name=full_name))
-            else:
-                repo.full_name = full_name
+                repo = ScannedRepository(repo_id=repo_id)
+                session.add(repo)
+            repo.full_name = full_name
+            repo.pushed_at = pushed_at
 
     def outcomes(self) -> list[Outcome]:
         with Session(self._engine) as session:
@@ -139,6 +164,19 @@ def _event_row(commit: RawCommit, seen_at: datetime) -> CommitEvent:
         author_is_bot=commit.author_is_bot,
         committer_login=commit.committer_login,
         seen_at=seen_at,
+    )
+
+
+def _raw_commit(row: CommitEvent) -> RawCommit:
+    return RawCommit(
+        sha=row.sha,
+        repo_id=row.repo_id,
+        repo_full_name=row.repo_full_name,
+        author_date=row.author_date,
+        parent_count=row.parent_count,
+        author_login=row.author_login,
+        author_is_bot=row.author_is_bot,
+        committer_login=row.committer_login,
     )
 
 

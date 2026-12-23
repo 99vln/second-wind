@@ -4,6 +4,7 @@ Responses follow the shapes of the real REST API (only the fields the app reads)
 call GitHub.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -67,6 +68,8 @@ class FakeGitHub:
         """The token every request must carry."""
         self.login = "player"
         """The account that owns the token, answered by ``GET /user``."""
+        self.on_request: Callable[[httpx.Request], None] | None = None
+        """Called before each request is answered, to change GitHub in the middle of a sync."""
 
     def add(self, repo: FakeRepo) -> FakeRepo:
         self.repos.append(repo)
@@ -85,6 +88,8 @@ class FakeGitHub:
         self.requests.append(request)
         assert request.headers["Authorization"] == f"Bearer {self.token}"
         path = request.url.path
+        if self.on_request:
+            self.on_request(request)
         if path in self.failures:
             return self.failures[path]
         query = {k: v[0] for k, v in parse_qs(urlparse(str(request.url)).query).items()}

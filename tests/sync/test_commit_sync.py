@@ -2,51 +2,15 @@
 
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from fakes.clock import FakeClock
-from fakes.github import TOKEN, FakeCommit, FakeGitHub, FakeRepo
+from fakes.github import FakeCommit, FakeRepo
+from fakes.world import OLD_PUSH, START, World, at
 
 from second_wind.core.commits import Reason
 from second_wind.core.food import daily_food
-from second_wind.storage.database import open_database
-from second_wind.storage.store import CommitStore
-from second_wind.sync.commit_sync import CommitSync
-from second_wind.sync.github import GitHubClient, TokenRejected
-
-TZ = ZoneInfo("America/Sao_Paulo")
-BIRTH = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
-START = datetime(2026, 12, 18, 15, 0, tzinfo=UTC)  # 12:00 in Sao Paulo
-OLD_PUSH = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
-
-
-def at(day: int, hour: int = 12) -> datetime:
-    return datetime(2026, 12, day, hour, 0, tzinfo=UTC)
-
-
-class World:
-    def __init__(self, tmp_path: Path, page_size: int | None = None) -> None:
-        self.github = FakeGitHub(page_size=page_size)
-        self.clock = FakeClock(START)
-        self.store = CommitStore(open_database(tmp_path / "game.db"))
-        self.client = GitHubClient(TOKEN, transport=self.github.transport(), clock=self.clock)
-        self.sync = CommitSync(
-            client=self.client,
-            store=self.store,
-            clock=self.clock,
-            player_login="player",
-            birth=BIRTH,
-            tz=TZ,
-        )
-
-    def run(self):
-        self.github.requests.clear()
-        return self.sync.run_once()
-
-    def counted(self) -> set[str]:
-        return {o.sha for o in self.store.outcomes() if o.counts}
+from second_wind.sync.github import TokenRejected
 
 
 @pytest.fixture
@@ -107,7 +71,7 @@ def test_a_quiet_sync_is_one_request(world: World) -> None:
     assert world.github.paths() == ["/user/repos"]
 
 
-def test_after_a_push_only_moved_branches_are_read_and_paging_stops_at_stored(
+def test_after_a_push_only_moved_branches_are_read_and_to_the_last_page(
     tmp_path: Path,
 ) -> None:
     world = World(tmp_path, page_size=2)
@@ -127,8 +91,8 @@ def test_after_a_push_only_moved_branches_are_read_and_paging_stops_at_stored(
     assert report.new_commits == 1
     assert report.branches_scanned == 1
     assert "/repos/player/quiet/branches" not in world.github.paths()
-    # Two lists (author, committer), each stops on its first page at the stored "c9".
-    assert len(world.github.commit_requests()) == 2
+    # Two lists (author, committer), each read to the end: 11 commits at 2 per page is 6 pages.
+    assert len(world.github.commit_requests()) == 12
 
 
 def test_an_unmoved_branch_is_skipped_even_when_the_repository_was_pushed(world: World) -> None:

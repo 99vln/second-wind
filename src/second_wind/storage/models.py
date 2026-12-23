@@ -67,12 +67,14 @@ class RepositoryCommit(Base):
 
 
 class ScannedRepository(Base):
-    """A repository that has been scanned at least once, by GitHub's repository id."""
+    """A repository's progress, by GitHub's repository id. A failed read removes the row."""
 
     __tablename__ = "scanned_repositories"
 
     repo_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     full_name: Mapped[str] = mapped_column(String(200))
+    pushed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    """The ``pushed_at`` GitHub reported before the last successful read."""
 
 
 class BranchHead(Base):
