@@ -1,9 +1,10 @@
 """Reads and writes commit events, outcomes and the sync cursor."""
 
 from collections.abc import Iterable
-from datetime import datetime
+from contextlib import suppress
+from datetime import date, datetime
 
-from sqlalchemy import Engine, delete, select
+from sqlalchemy import Engine, LargeBinary, cast, delete, select
 from sqlalchemy.orm import Session
 
 from second_wind.core.commits import Outcome, RawCommit, Reason
@@ -18,6 +19,10 @@ from second_wind.storage.models import (
 )
 
 _STATE_ID = 1
+
+
+class UnreadableOutcomeError(Exception):
+    """A stored commit outcome is damaged. The message never holds the stored value."""
 
 
 class CommitStore:
@@ -142,18 +147,29 @@ class CommitStore:
             repo.pushed_at = pushed_at
 
     def outcomes(self) -> list[Outcome]:
+        """Every stored outcome, by local day.
+
+        Raises ``UnreadableOutcomeError`` if any row is damaged: a partial list would leave meals
+        out, and a missing meal can end in a death that cannot be undone.
+        """
+        # Read as bytes, so that damaged values fail below and not inside the database driver,
+        # whose errors show the value and cannot be told apart from a locked database.
+        columns = (
+            cast(column, LargeBinary)
+            for column in (
+                CommitOutcome.sha,
+                CommitOutcome.counts,
+                CommitOutcome.reason,
+                CommitOutcome.local_day,
+                CommitOutcome.rule_version,
+            )
+        )
         with Session(self._engine) as session:
-            rows = session.scalars(select(CommitOutcome).order_by(CommitOutcome.local_day))
-            return [
-                Outcome(
-                    sha=row.sha,
-                    counts=row.counts,
-                    reason=Reason(row.reason),
-                    local_day=row.local_day,
-                    rule_version=row.rule_version,
-                )
-                for row in rows
-            ]
+            rows = session.execute(select(*columns).order_by(CommitOutcome.local_day)).all()
+        with suppress(TypeError, ValueError):
+            return [_outcome(*row) for row in rows]
+        # Raised out here so that no exception holding the value is chained to it.
+        raise UnreadableOutcomeError("a stored commit outcome cannot be read")
 
 
 def _event_row(commit: RawCommit, seen_at: datetime) -> CommitEvent:
@@ -180,6 +196,23 @@ def _raw_commit(row: CommitEvent) -> RawCommit:
         author_login=row.author_login,
         author_is_bot=row.author_is_bot,
         committer_login=row.committer_login,
+    )
+
+
+def _outcome(
+    sha: bytes, counts: bytes, reason: bytes, local_day: bytes, rule_version: bytes
+) -> Outcome:
+    day_text = local_day.decode()
+    day = date.fromisoformat(day_text)
+    # ``fromisoformat`` also takes forms never stored here, such as the digits of an integer.
+    if day.isoformat() != day_text:
+        raise ValueError("not a stored date")
+    return Outcome(
+        sha=sha.decode(),
+        counts=bool(int(counts)),
+        reason=Reason(reason.decode()),
+        local_day=day,
+        rule_version=int(rule_version),
     )
 
 

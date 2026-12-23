@@ -52,7 +52,14 @@ def _broken_references(connection: Connection) -> Counter[tuple[Any, ...]]:
     """Count the foreign key violations by table, parent, key columns and their values.
 
     A rebuilt table gives its rows new rowids, so a rowid only serves to read the values now.
+    Each value is read as its type and bytes: damaged text may not be valid UTF-8, and decoding it
+    would keep the database from opening and put the value in the error.
     The values are None for a WITHOUT ROWID table, which does not say which row is broken.
+
+    An old violation is recognised only while its table, parent, key columns and values stay the
+    same. A migration that renames the child table, the parent table or a key column, or rewrites
+    a key value, must repair or remove the old broken rows in the same transaction, or it is
+    undone. This applies to ``downgrade()`` too.
     """
     quote = connection.dialect.identifier_preparer.quote_identifier
     broken: Counter[tuple[Any, ...]] = Counter()
@@ -67,7 +74,9 @@ def _broken_references(connection: Connection) -> Counter[tuple[Any, ...]]:
         values = None
         if rowid is not None:
             # Identifiers cannot be bound; these come from the schema and are quoted.
-            selected = ", ".join(quote(column) for column in columns)
+            selected = ", ".join(
+                f"typeof({quoted}), CAST({quoted} AS BLOB)" for quoted in map(quote, columns)
+            )
             query = f"SELECT {selected} FROM {quote(table)} WHERE rowid = ?"  # noqa: S608
             values = tuple(connection.exec_driver_sql(query, (rowid,)).one())
         broken[table, parent, columns, values] += 1
