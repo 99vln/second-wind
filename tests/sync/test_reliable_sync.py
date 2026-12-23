@@ -611,3 +611,238 @@ def test_a_commit_field_of_the_wrong_type_is_skipped(
 
     assert world.run().succeeded
     assert [o.sha for o in world.store.outcomes()] == ["ok"]
+
+
+# --- One failure does not hide what comes after it ------------------------------------------
+
+
+def server_error() -> httpx.Response:
+    return httpx.Response(503)
+
+
+def not_found() -> httpx.Response:
+    return httpx.Response(404)
+
+
+def answer_commits_of(world: World, answers: dict[str, object]) -> None:
+    """Break the commit lists of the branches with these head SHAs; the others stay healthy.
+
+    Each answer is a function that returns a response or raises.
+    """
+
+    def on_request(request: httpx.Request) -> None:
+        if not request.url.path.endswith("/commits"):
+            return
+        answer = answers.get(request.url.params["sha"])
+        if answer is None:
+            world.github.failures.pop(request.url.path, None)
+        else:
+            world.github.failures[request.url.path] = answer()
+
+    world.github.on_request = on_request
+
+
+def mend(world: World) -> None:
+    world.github.on_request = None
+    world.github.failures.clear()
+
+
+def requested_heads(world: World) -> set[str]:
+    return {r.url.params["sha"] for r in world.github.commit_requests()}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [not_found, broken_json, redirect, server_error],
+)
+def test_failing_branches_do_not_stop_the_other_branches_of_their_repository(
+    world: World, answer
+) -> None:
+    heads = ("first", "bad-1", "bad-2", "last")
+    branches = {head: [FakeCommit(head, at(10))] for head in heads}
+    world.github.add(FakeRepo(1, "player/game", at(17), branches))
+    answer_commits_of(world, {"bad-1": answer, "bad-2": answer})
+
+    report = world.run()
+
+    assert world.counted() == {"first", "last"}
+    assert world.store.branch_heads(1) == {"first": "first", "last": "last"}
+    assert report.failed_repositories == ("player/game",)
+    assert report.new_commits == 2
+    assert report.branches_scanned == 2
+
+    # Retried at the next sync without a new push; the stored branches are not read again.
+    mend(world)
+    world.clock.advance(TEN_MINUTES)
+    report = world.run()
+    assert report.succeeded
+    assert world.counted() == set(heads)
+    assert requested_heads(world) == {"bad-1", "bad-2"}
+
+
+def test_a_branch_with_no_usable_commit_does_not_stop_the_branches_after_it(
+    world: World,
+) -> None:
+    broken = unreadable()
+    branches = {"bad": [broken], "good": [FakeCommit("g1", at(10))]}
+    world.github.add(FakeRepo(1, "player/game", at(17), branches))
+
+    report = world.run()
+
+    assert world.counted() == {"g1"}
+    assert world.store.branch_heads(1) == {"good": "g1"}
+    assert report.failed_repositories == ("player/game",)
+    assert report.new_commits == 1
+    assert report.branches_scanned == 1
+    assert report.skipped_items > 0
+
+    broken.flaw = ""
+    world.clock.advance(TEN_MINUTES)
+    assert world.run().succeeded
+    assert world.counted() == {"g1", "broken"}
+
+
+def test_a_branch_that_fails_in_a_full_pass_keeps_its_old_head_and_is_retried(
+    world: World,
+) -> None:
+    old_bad, old_good = FakeCommit("old-bad", at(9)), FakeCommit("old-good", at(9))
+    repo = world.github.add(
+        FakeRepo(1, "player/game", OLD_PUSH, {"bad": [old_bad], "good": [old_good]})
+    )
+    world.run()
+
+    world.clock.advance(timedelta(days=1))
+    repo.branches["bad"] = [FakeCommit("new-bad", at(10)), old_bad]
+    repo.branches["good"] = [FakeCommit("new-good", at(10)), old_good]  # pushed_at unmoved
+    answer_commits_of(world, {"new-bad": not_found})
+    report = world.run()
+
+    assert world.store.branch_heads(1) == {"bad": "old-bad", "good": "new-good"}
+    assert world.counted() == {"old-bad", "old-good", "new-good"}
+    assert report.failed_repositories == ("player/game",)
+
+    mend(world)
+    world.clock.advance(TEN_MINUTES)
+    assert world.run().succeeded
+    assert "new-bad" in world.counted()
+
+
+@pytest.mark.parametrize(
+    ("listing", "failing_page"),
+    [("branches", None), ("commits", None), ("branches", "2"), ("commits", "2")],
+    ids=["branches", "commits", "branches-later-page", "commits-later-page"],
+)
+def test_a_server_error_in_one_repository_does_not_stop_the_others(
+    tmp_path: Path, listing: str, failing_page: str | None
+) -> None:
+    world = World(tmp_path, page_size=1)
+    commits = [FakeCommit("bad1", at(11)), FakeCommit("bad2", at(10))]
+    world.github.add(FakeRepo(1, "player/bad", at(17), {"main": commits, "other": commits[1:]}))
+    world.github.add(one_commit_repo(2, "player/ok", at(16), "ok1"))
+
+    def fail(request: httpx.Request) -> None:
+        path = f"/repos/player/bad/{listing}"
+        if request.url.path == path and request.url.params.get("page") == failing_page:
+            world.github.failures[path] = server_error()
+        else:
+            world.github.failures.pop(path, None)
+
+    world.github.on_request = fail
+    attempt = attempt_sync(world.sync, world.clock)
+
+    assert attempt.status == SyncStatus.PARTIAL
+    assert attempt.report is not None
+    assert attempt.report.failed_repositories == ("player/bad",)
+    assert "ok1" in world.counted()
+    assert world.store.cursor().last_success_at is None
+
+    mend(world)
+    world.clock.advance(TEN_MINUTES)
+    assert world.run().succeeded
+    assert world.counted() == {"bad1", "bad2", "ok1"}
+
+
+# --- What still stops the whole sync --------------------------------------------------------
+
+
+def rejected_token() -> httpx.Response:
+    return httpx.Response(401)
+
+
+def too_many_requests() -> httpx.Response:
+    return httpx.Response(429, headers={"retry-after": "60"})
+
+
+def no_requests_left() -> httpx.Response:
+    return httpx.Response(403, headers={"x-ratelimit-remaining": "0"})
+
+
+def connection_failure() -> httpx.Response:
+    raise httpx.ConnectError("no network")
+
+
+def timeout() -> httpx.Response:
+    raise httpx.ReadTimeout("too slow")
+
+
+STOPS = {
+    rejected_token: SyncStatus.LOST_CONTACT,
+    too_many_requests: SyncStatus.RATE_LIMITED,
+    no_requests_left: SyncStatus.RATE_LIMITED,
+    connection_failure: SyncStatus.OFFLINE,
+    timeout: SyncStatus.OFFLINE,
+}
+
+
+@pytest.mark.parametrize("listing", ["branches", "commits"])
+@pytest.mark.parametrize("answer", list(STOPS))
+def test_a_failure_that_is_not_about_one_repository_stops_the_whole_sync(
+    world: World, listing: str, answer
+) -> None:
+    add_bad_and_healthy(world)
+
+    def fail(request: httpx.Request) -> None:
+        if request.url.path == f"/repos/player/bad/{listing}":
+            world.github.failures[request.url.path] = answer()
+
+    world.github.on_request = fail
+    attempt = attempt_sync(world.sync, world.clock)
+
+    assert attempt.status == STOPS[answer]
+    assert not [p for p in world.github.paths() if p.startswith("/repos/player/ok/")]
+    assert world.counted() == set()
+    assert world.store.cursor().last_success_at is None
+
+
+@pytest.mark.parametrize("answer", [rejected_token, timeout])
+def test_a_stop_on_a_branch_after_a_failed_one_still_stops_the_whole_sync(
+    world: World, answer
+) -> None:
+    branches = {head: [FakeCommit(head, at(10))] for head in ("bad", "stop")}
+    world.github.add(FakeRepo(1, "player/bad", at(17), branches))
+    world.github.add(one_commit_repo(2, "player/ok", at(16), "ok1"))
+    answer_commits_of(world, {"bad": not_found, "stop": answer})
+
+    attempt = attempt_sync(world.sync, world.clock)
+
+    assert attempt.status == STOPS[answer]
+    assert "stop" in requested_heads(world)
+    assert not [p for p in world.github.paths() if p.startswith("/repos/player/ok/")]
+
+
+@pytest.mark.parametrize("answer", [server_error, timeout])
+def test_a_failure_on_a_later_page_of_the_repository_list_stops_the_sync(
+    tmp_path: Path, answer
+) -> None:
+    world = World(tmp_path, page_size=1)
+    add_bad_and_healthy(world)
+
+    def fail(request: httpx.Request) -> None:
+        if request.url.path == "/user/repos" and request.url.params.get("page") == "2":
+            world.github.failures[request.url.path] = answer()
+
+    world.github.on_request = fail
+    attempt = attempt_sync(world.sync, world.clock)
+
+    assert attempt.status == SyncStatus.OFFLINE
+    assert world.store.cursor().last_success_at is None

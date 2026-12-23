@@ -253,3 +253,8 @@ def test_a_list_is_read_up_to_a_hundred_pages_and_more_is_an_error(listing: str)
     assert len(github.requests) == 100
     with pytest.raises(GitHubError):
         read(101)
+
+
+def test_current_user_with_a_server_error_means_unreachable() -> None:
+    with pytest.raises(GitHubUnreachable):
+        failing(httpx.Response(503)).current_user()

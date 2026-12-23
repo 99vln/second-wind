@@ -110,9 +110,9 @@ class CommitSync:
         """Run one sync.
 
         ``TokenRejected``, ``RateLimited`` and ``GitHubUnreachable`` stop the whole sync and are
-        raised to the caller. An error that concerns one repository skips that repository and
-        the others carry on; it is tried again at the next sync. Only a sync with no errors
-        moves the last successful sync time.
+        raised to the caller. An error that concerns one branch or one repository does not stop
+        the others; that repository is marked failed and tried again at the next sync. Only a
+        sync with no errors moves the last successful sync time.
         """
         started_at = self._clock.now()
         self._skipped_items = 0
@@ -127,15 +127,18 @@ class CommitSync:
             if not needs_scan(repo, self._store.progress(repo.id), full_scan=full_scan):
                 continue
             try:
-                branches, commits = self._scan_repository(repo)
-            except GitHubError as error:
-                log.warning("Skipped %s: %s", repo.full_name, error)
+                branches, commits, errors = self._scan_repository(repo)
+            except GitHubError as error:  # The branch list itself failed.
+                branches, commits, errors = 0, 0, [error]
+            branches_scanned += branches
+            new_commits += commits
+            if errors:
+                for error in errors:
+                    log.warning("Failed to read %s: %s", repo.full_name, error)
                 self._store.forget_progress(repo.id)
                 failed.append(repo.full_name)
                 continue
             repos_scanned += 1
-            branches_scanned += branches
-            new_commits += commits
 
         if full_scan:
             self._store.mark_full_scan(started_at)
@@ -163,20 +166,30 @@ class CommitSync:
         due = self._store.due_future_commits(now)
         self._store.judge_future_commits([self._judge(commit, now) for commit in due])
 
-    def _scan_repository(self, repo: Repository) -> tuple[int, int]:
-        """Scan every new or moved branch. Returns (branches scanned, new commits)."""
+    def _scan_repository(self, repo: Repository) -> tuple[int, int, list[GitHubError]]:
+        """Scan every new or moved branch, going on past the ones that fail.
+
+        Returns (branches scanned, new commits, errors). The repository's progress is saved
+        only when there are none.
+        """
         branches = self._client.list_branches(repo)
         known_heads = self._store.branch_heads(repo.id)
         scanned = new = 0
+        errors: list[GitHubError] = []
         for branch in branches:
             if known_heads.get(branch.name) == branch.head_sha:
                 continue
-            new += self._scan_branch(repo, branch)
+            try:
+                new += self._scan_branch(repo, branch)
+            except GitHubError as error:
+                errors.append(error)
+                continue
             scanned += 1
-        self._store.finish_repository(
-            repo.id, repo.full_name, (b.name for b in branches), repo.pushed_at
-        )
-        return scanned, new
+        if not errors:
+            self._store.finish_repository(
+                repo.id, repo.full_name, (b.name for b in branches), repo.pushed_at
+            )
+        return scanned, new, errors
 
     def _scan_branch(self, repo: Repository, branch: Branch) -> int:
         """Read the player's commits on one branch since the egg, as author and as committer.

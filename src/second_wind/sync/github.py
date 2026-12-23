@@ -64,7 +64,8 @@ class RateLimited(Exception):
 
 
 class GitHubUnreachable(Exception):
-    """GitHub could not be reached: offline, DNS failure, timeout or a server error."""
+    """GitHub could not be reached: offline, DNS failure, timeout, or a server error on a request
+    that is not about one repository."""
 
 
 @dataclass(frozen=True)
@@ -221,7 +222,14 @@ class GitHubClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def _get(self, path: str, params: dict[str, str | int] | None = None) -> httpx.Response:
+    def _get(
+        self,
+        path: str,
+        params: dict[str, str | int] | None = None,
+        *,
+        of_repository: bool = False,
+    ) -> httpx.Response:
+        """One request. A server error on a repository's query concerns that repository only."""
         try:
             response = self._http.get(path, params=params)
         except httpx.TransportError as error:
@@ -240,7 +248,7 @@ class GitHubClient:
             raise TokenRejected("GitHub rejected the token")
         if status == 429 or (status == 403 and self._is_rate_limit(response)):
             raise RateLimited(self._reset_at(response))
-        if status >= 500:
+        if status >= 500 and not of_repository:
             raise GitHubUnreachable(f"GitHub answered {status}")
         if status >= 400:
             raise GitHubError(status, path)
@@ -271,7 +279,9 @@ class GitHubClient:
         Pages are fetched lazily: a caller that stops iterating sends no more requests. A link
         that leaves the API's origin is never requested, so the token is not sent elsewhere.
         """
-        response = self._get(path, {**params, "per_page": PAGE_SIZE})
+        # Decided from the first path: GitHub's next-page links use another form of it.
+        of_repository = path.startswith("/repos/")
+        response = self._get(path, {**params, "per_page": PAGE_SIZE}, of_repository=of_repository)
         for number in range(1, MAX_PAGES + 1):
             try:
                 page = response.json()
@@ -285,7 +295,8 @@ class GitHubClient:
                 return
             if number == MAX_PAGES:
                 break
-            response = self._get(self._next_url(response, next_link, path))
+            next_url = self._next_url(response, next_link, path)
+            response = self._get(next_url, of_repository=of_repository)
         raise InvalidResponse(200, path, f"more than {MAX_PAGES} pages")
 
     def _next_url(self, response: httpx.Response, link: str, path: str) -> str:

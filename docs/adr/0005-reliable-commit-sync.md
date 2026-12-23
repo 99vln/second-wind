@@ -53,8 +53,12 @@ Because a moved branch is now read in full, the sync also bounds what it accepts
 - A commit list that has items and not one usable is an error for that repository, and nothing
   of that branch is saved.
 - An unusable response for one repository (broken JSON, a wrong type, a body that cannot be
-  decoded, a redirect) is an error for that repository only. An unusable repository list, or an
-  unusable entry in it, ends the sync with an error.
+  decoded, a redirect, a server error on its branches or commits) is an error for that repository
+  only. An unusable repository list, or an unusable entry in it, ends the sync with an error.
+- A branch that fails does not stop the others: they are read and saved, and then the repository
+  is marked failed, so the next sync tries it again. The failed branch keeps its old head.
+- A server error on the repository list, a rejected token, a rate limit, a failed connection and
+  a timeout still stop the whole sync.
 - A next-page link is followed only when it has the same scheme, host and port as the API, so the
   token is never sent elsewhere.
 - A list is read up to 100 pages. More is an error, never a silent cut.
@@ -98,8 +102,11 @@ Because a moved branch is now read in full, the sync also bounds what it accepts
 - A skipped commit is not lost while its branch still has it: it counts at the first read in
   which GitHub's answer is usable.
 - A list whose only commit is unreadable for good keeps its repository in error, so the last
-  successful sync does not move and, under ADR-0004 rule 9, no death is recorded. Branches listed
-  after it in that repository are not read while this lasts.
+  successful sync does not move and, under ADR-0004 rule 9, no death is recorded. The other
+  branches of that repository are still read.
 - A list with some unreadable commits and some usable ones does not make the sync partial, so the
   last successful sync moves and a death could be recorded before the skipped commit is read.
+- A partial GitHub outage, where the repository list answers but branches or commits do not,
+  shows as a partial sync instead of offline. Such a sync still asks for every repository it has
+  to scan, and for every moved branch.
 - The database gains the stored `pushed_at` of each repository.
