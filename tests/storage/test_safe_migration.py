@@ -535,6 +535,134 @@ def test_the_foreign_key_error_names_tables_and_no_row_data(
     assert f"{0:040d}" not in message
 
 
+# --- references that were already broken ------------------------------------------------------
+
+OLD_OUTCOME = (
+    "INSERT INTO commit_outcomes (sha, rule_version, counts, reason, local_day)"
+    " VALUES ('{}', 1, 1, 'counted', '2026-12-20')"
+)
+
+
+def break_a_reference(path: Path, *statements: str) -> None:
+    """Change rows behind the app's back: plain sqlite3 does not enforce foreign keys."""
+    with closing(sqlite3.connect(path)) as db, db:
+        for statement in statements:
+            db.execute(statement)
+
+
+def database_with_an_old_defect(path: Path) -> None:
+    make_database(path)
+    break_a_reference(path, OLD_OUTCOME.format("old-missing"))
+
+
+def statements(*sql: str) -> str:
+    return "\n    ".join(f"op.execute({statement!r})" for statement in sql)
+
+
+def test_an_old_broken_reference_does_not_stop_a_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "game.db"
+    database_with_an_old_defect(path)
+    before = snapshot(path)
+    migrations = migrations_with(tmp_path, (NEW_TABLE.format("added"), "pass"))
+    monkeypatch.setattr(database, "MIGRATIONS", migrations)
+
+    reopen(path)
+
+    after = snapshot(path)
+    assert after["version"] == [("test_1",)]
+    assert after["rows"]["added"] == []
+    assert after["rows"]["commit_outcomes"] == before["rows"]["commit_outcomes"]
+
+
+def test_an_old_broken_reference_is_still_old_when_its_row_gets_a_new_rowid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "game.db"
+    database_with_an_old_defect(path)
+    # A gap before the broken row, which rebuilding the table closes.
+    break_a_reference(path, f"DELETE FROM commit_outcomes WHERE sha < '{2:040d}'")  # noqa: S608
+    rowid = "SELECT rowid FROM commit_outcomes WHERE sha = 'old-missing'"
+    rowid_before = query(path, rowid)
+    rows_before = snapshot(path)["rows"]["commit_outcomes"]
+    rebuild = 'with op.batch_alter_table("commit_outcomes", recreate="always"):\n        pass'
+    monkeypatch.setattr(database, "MIGRATIONS", migrations_with(tmp_path, (rebuild, "pass")))
+
+    reopen(path)
+
+    assert query(path, rowid) != rowid_before
+    assert snapshot(path)["version"] == [("test_1",)]
+    assert snapshot(path)["rows"]["commit_outcomes"] == rows_before
+
+
+@pytest.mark.parametrize(
+    "migration",
+    [
+        pytest.param(statements(OLD_OUTCOME.format("new-missing")), id="one-more"),
+        pytest.param(
+            statements(
+                "DELETE FROM commit_outcomes WHERE sha = 'old-missing'",
+                OLD_OUTCOME.format("new-missing"),
+            ),
+            id="repairs-one-and-adds-one",
+        ),
+    ],
+)
+def test_a_new_broken_reference_is_undone_even_next_to_an_old_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, migration: str
+) -> None:
+    path = tmp_path / "game.db"
+    database_with_an_old_defect(path)
+    before = snapshot(path)
+    monkeypatch.setattr(database, "MIGRATIONS", migrations_with(tmp_path, (migration, "pass")))
+
+    with pytest.raises(RuntimeError, match="foreign key") as failure:
+        open_database(path)
+
+    assert "missing" not in str(failure.value)
+    assert_unchanged(path, before)
+
+
+def test_a_second_broken_reference_to_the_same_value_is_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "game.db"
+    make_database(path)
+    orphan = "INSERT INTO repository_commits (repo_id, sha) VALUES ({}, 'old-missing')"
+    break_a_reference(path, orphan.format(9))
+    before = snapshot(path)
+    migration = statements(orphan.format(10))
+    monkeypatch.setattr(database, "MIGRATIONS", migrations_with(tmp_path, (migration, "pass")))
+
+    with pytest.raises(RuntimeError, match="foreign key"):
+        open_database(path)
+
+    assert_unchanged(path, before)
+
+
+def test_an_unidentifiable_violation_lets_the_app_open_but_not_migrate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A WITHOUT ROWID table does not say which row is broken."""
+    path = tmp_path / "game.db"
+    make_database(path)
+    break_a_reference(
+        path,
+        "CREATE TABLE no_rowid (sha TEXT PRIMARY KEY REFERENCES commit_events (sha)) WITHOUT ROWID",
+        "INSERT INTO no_rowid VALUES ('old-missing')",
+    )
+    before = snapshot(path)
+
+    reopen(path)
+    migrations = migrations_with(tmp_path, (NEW_TABLE.format("added"), "pass"))
+    monkeypatch.setattr(database, "MIGRATIONS", migrations)
+    with pytest.raises(RuntimeError, match="foreign key"):
+        open_database(path)
+
+    assert_unchanged(path, before)
+
+
 # --- downgrade --------------------------------------------------------------------------------
 
 

@@ -7,6 +7,7 @@ engine is never changed.
 """
 
 import sqlite3
+from collections import Counter
 from typing import Any
 
 from alembic import context
@@ -47,19 +48,49 @@ def _migration_engine() -> Engine:
     return engine
 
 
-def _check_foreign_keys(connection: Connection) -> None:
-    violations = connection.exec_driver_sql("PRAGMA foreign_key_check")
-    tables = sorted({row[0] for row in violations})
-    if tables:
-        raise RuntimeError(
-            f"migration undone: foreign key check failed in table(s) {', '.join(tables)}"
+def _broken_references(connection: Connection) -> Counter[tuple[Any, ...]]:
+    """Count the foreign key violations by table, parent, key columns and their values.
+
+    A rebuilt table gives its rows new rowids, so a rowid only serves to read the values now.
+    The values are None for a WITHOUT ROWID table, which does not say which row is broken.
+    """
+    quote = connection.dialect.identifier_preparer.quote_identifier
+    broken: Counter[tuple[Any, ...]] = Counter()
+    violations = connection.exec_driver_sql("PRAGMA foreign_key_check").all()
+    for table, rowid, parent, key in violations:
+        columns = tuple(
+            connection.exec_driver_sql(
+                'SELECT "from" FROM pragma_foreign_key_list(?) WHERE id = ? ORDER BY seq',
+                (table, key),
+            ).scalars()
         )
+        values = None
+        if rowid is not None:
+            # Identifiers cannot be bound; these come from the schema and are quoted.
+            selected = ", ".join(quote(column) for column in columns)
+            query = f"SELECT {selected} FROM {quote(table)} WHERE rowid = ?"  # noqa: S608
+            values = tuple(connection.exec_driver_sql(query, (rowid,)).one())
+        broken[table, parent, columns, values] += 1
+    return broken
+
+
+def _refuse_new_violations(connection: Connection, before: Counter[tuple[Any, ...]]) -> None:
+    after = _broken_references(connection)
+    new = set(after - before)
+    # A violation without values cannot be shown to be an old one.
+    new.update(violation for violation in after if violation[-1] is None)
+    if new:
+        tables = ", ".join(sorted({violation[0] for violation in new}))
+        raise RuntimeError(f"migration undone: new foreign key violations in table(s) {tables}")
 
 
 engine = _migration_engine()
 try:
     with engine.begin() as connection:
         applied: list[object] = []
+        # Read before anything changes. An old violation must not stop the app from opening, so
+        # only the ones a migration adds are refused.
+        before = _broken_references(connection)
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
@@ -67,8 +98,7 @@ try:
             on_version_apply=lambda **step: applied.append(step),
         )
         context.run_migrations()
-        # Only after a change: a reference broken earlier must not stop the app from opening.
         if applied:
-            _check_foreign_keys(connection)
+            _refuse_new_violations(connection, before)
 finally:
     engine.dispose()
