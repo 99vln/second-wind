@@ -4,6 +4,7 @@ from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime
 
 import pytest
+
 from second_wind.core.dragon import Dragon, InvalidNameError, clean_name
 
 FORBIDDEN_CHARACTERS = [
@@ -101,3 +102,33 @@ def test_the_invalid_name_error_does_not_repeat_the_name(name: str) -> None:
 
 def test_an_invalid_name_error_is_a_value_error() -> None:
     assert issubclass(InvalidNameError, ValueError)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("\u200b", id="zero-width-space"),
+        pytest.param("\u200b\u200d\u2060\ufeff", id="only-format-characters"),
+        pytest.param(" \u200b \u00a0 \u200b ", id="format-characters-and-spaces"),
+        pytest.param("\u0301\ufe0f", id="only-marks"),
+        pytest.param("\ue000", id="private-use"),
+    ],
+)
+def test_a_name_with_no_visible_character_is_refused(name: str) -> None:
+    with pytest.raises(InvalidNameError):
+        clean_name(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("Jo\u00e3o", id="accent"),
+        pytest.param("Joa\u0303o", id="combining-accent"),
+        pytest.param("\U0001f409", id="emoji"),
+        pytest.param("\U0001f468\u200d\U0001f4bb", id="joined-emoji"),
+        pytest.param("7", id="number"),
+        pytest.param("?", id="punctuation"),
+    ],
+)
+def test_a_name_with_a_visible_character_is_kept_as_typed(name: str) -> None:
+    assert clean_name(name) == name

@@ -9,6 +9,8 @@ MAX_NAME_LENGTH = 20
 
 # Control characters, surrogates, and line and paragraph separators.
 _REFUSED_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
+# The first letter of the Unicode category: letters, numbers, punctuation and symbols.
+_VISIBLE_CLASSES = frozenset("LNPS")
 
 
 class InvalidNameError(ValueError):
@@ -31,4 +33,6 @@ def clean_name(name: str) -> str:
     cleaned = name.strip()
     if not 1 <= len(cleaned) <= MAX_NAME_LENGTH:
         raise InvalidNameError(f"a name has 1 to {MAX_NAME_LENGTH} characters")
+    if not any(unicodedata.category(character)[0] in _VISIBLE_CLASSES for character in cleaned):
+        raise InvalidNameError("a name needs a letter, number, punctuation mark or symbol")
     return cleaned
