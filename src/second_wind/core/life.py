@@ -71,6 +71,13 @@ def awake_hours_between(start: datetime, end: datetime, tz: ZoneInfo) -> float:
     return _awake_time(start, end, tz) / _HOUR
 
 
+def has_hatched(meals: Iterable[datetime], *, egg_laid_at: datetime, now: datetime) -> bool:
+    """Whether the egg has been fed: a meal at or after it was laid, and not after ``now``."""
+    egg_laid_at = _utc(egg_laid_at, "egg_laid_at")
+    now = _utc(now, "now")
+    return any(egg_laid_at <= _utc(meal, "meal") <= now for meal in meals)
+
+
 def life_state(
     meals: Iterable[datetime], *, egg_laid_at: datetime, now: datetime, tz: ZoneInfo
 ) -> LifeState:

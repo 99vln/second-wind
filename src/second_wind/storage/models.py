@@ -1,8 +1,17 @@
-"""SQLAlchemy tables for commit events, their outcomes and the sync cursor."""
+"""SQLAlchemy tables for commit events, their outcomes, the sync cursor and the dragon."""
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, TypeDecorator
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    TypeDecorator,
+)
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -95,3 +104,14 @@ class SyncState(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     last_success_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     last_full_scan_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+
+class CurrentDragon(Base):
+    """The one egg or living dragon (ADR-0007). The check leaves room for one row only."""
+
+    __tablename__ = "current_dragon"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_current_dragon_single_row"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    egg_laid_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    name: Mapped[str | None] = mapped_column(String(20))
