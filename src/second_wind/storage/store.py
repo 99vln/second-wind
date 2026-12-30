@@ -2,9 +2,9 @@
 
 from collections.abc import Iterable
 from contextlib import suppress
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
-from sqlalchemy import Engine, LargeBinary, cast, delete, select
+from sqlalchemy import Cast, Engine, LargeBinary, cast, delete, select
 from sqlalchemy.orm import Session
 
 from second_wind.core.commits import Outcome, RawCommit, Reason
@@ -23,6 +23,10 @@ _STATE_ID = 1
 
 class UnreadableOutcomeError(Exception):
     """A stored commit outcome is damaged. The message never holds the stored value."""
+
+
+class UnreadableMealError(Exception):
+    """A stored meal is damaged or incomplete. The message never holds a stored value."""
 
 
 class CommitStore:
@@ -152,24 +156,78 @@ class CommitStore:
         Raises ``UnreadableOutcomeError`` if any row is damaged: a partial list would leave meals
         out, and a missing meal can end in a death that cannot be undone.
         """
-        # Read as bytes, so that damaged values fail below and not inside the database driver,
-        # whose errors show the value and cannot be told apart from a locked database.
-        columns = (
-            cast(column, LargeBinary)
-            for column in (
-                CommitOutcome.sha,
-                CommitOutcome.counts,
-                CommitOutcome.reason,
-                CommitOutcome.local_day,
-                CommitOutcome.rule_version,
-            )
-        )
         with Session(self._engine) as session:
-            rows = session.execute(select(*columns).order_by(CommitOutcome.local_day)).all()
+            query = select(*_outcome_columns()).order_by(CommitOutcome.local_day)
+            rows = session.execute(query).all()
         with suppress(TypeError, ValueError):
             return [_outcome(*row) for row in rows]
         # Raised out here so that no exception holding the value is chained to it.
         raise UnreadableOutcomeError("a stored commit outcome cannot be read")
+
+    def meals(self) -> list[datetime]:
+        """The ``author_date`` of every commit that counts, oldest first.
+
+        Raises ``UnreadableMealError`` rather than leave a meal out.
+        """
+        with Session(self._engine) as session:
+            return read_meals(session)
+
+
+def read_meals(session: Session) -> list[datetime]:
+    """``CommitStore.meals`` inside a transaction of the caller's."""
+    # Every outcome is read and checked, not only those stored as counting: a damaged ``counts``
+    # would otherwise hide a meal.
+    query = select(
+        *_outcome_columns(),
+        cast(CommitEvent.sha, LargeBinary).label("event_sha"),
+        cast(CommitEvent.author_date, LargeBinary).label("event_author_date"),
+    ).outerjoin(CommitEvent, CommitEvent.sha == CommitOutcome.sha)
+    rows = session.execute(query).all()
+    # An event with no outcome may be a meal too, and no sync would judge it again.
+    unjudged = session.execute(
+        select(cast(CommitEvent.sha, LargeBinary))
+        .outerjoin(CommitOutcome, CommitOutcome.sha == CommitEvent.sha)
+        .where(CommitOutcome.sha.is_(None))
+        .limit(1)
+    ).first()
+    if unjudged is None:
+        with suppress(TypeError, ValueError):
+            meals = []
+            for *outcome, event_sha, author_date in rows:
+                if not _outcome(*outcome).counts:
+                    continue
+                if event_sha is None:
+                    raise ValueError("a counted commit has no event")
+                meals.append(stored_utc(author_date))
+            return sorted(meals)
+    # Raised out here so that no exception holding a value is chained to it.
+    raise UnreadableMealError("a stored meal cannot be read")
+
+
+def stored_utc(value: bytes | None) -> datetime:
+    """A ``UtcDateTime`` column read as bytes. Only the form the app writes is accepted."""
+    if value is None:
+        raise ValueError("a stored value is missing")
+    stored = value.decode()
+    moment = datetime.fromisoformat(stored)
+    if moment.tzinfo is not None or moment.isoformat(" ", "microseconds") != stored:
+        raise ValueError("not a stored datetime")
+    return moment.replace(tzinfo=UTC)
+
+
+def _outcome_columns() -> list[Cast[bytes]]:
+    # Read as bytes, so that damaged values fail in ``_outcome`` and not inside the database
+    # driver, whose errors show the value and cannot be told apart from a locked database.
+    return [
+        cast(column, LargeBinary)
+        for column in (
+            CommitOutcome.sha,
+            CommitOutcome.counts,
+            CommitOutcome.reason,
+            CommitOutcome.local_day,
+            CommitOutcome.rule_version,
+        )
+    ]
 
 
 def _event_row(commit: RawCommit, seen_at: datetime) -> CommitEvent:
