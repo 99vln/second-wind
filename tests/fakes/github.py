@@ -7,6 +7,7 @@ call GitHub.
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from email.utils import format_datetime
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
@@ -70,6 +71,8 @@ class FakeGitHub:
         """The account that owns the token, answered by ``GET /user``."""
         self.on_request: Callable[[httpx.Request], None] | None = None
         """Called before each request is answered, to change GitHub in the middle of a sync."""
+        self.time: Callable[[], datetime] | None = None
+        """GitHub's clock. When set, every answer that is not canned carries it as ``Date``."""
 
     def add(self, repo: FakeRepo) -> FakeRepo:
         self.repos.append(repo)
@@ -94,7 +97,7 @@ class FakeGitHub:
             return self.failures[path]
         query = {k: v[0] for k, v in parse_qs(urlparse(str(request.url)).query).items()}
         if path == "/user":
-            return httpx.Response(200, json={"login": self.login}, headers=self.headers)
+            return httpx.Response(200, json={"login": self.login}, headers=self._headers())
         if path == "/user/repos":
             items = [
                 {
@@ -126,11 +129,17 @@ class FakeGitHub:
             return self._page(request, query, items)
         return httpx.Response(404, json={"message": "Not Found"})
 
+    def _headers(self) -> dict[str, str]:
+        headers = dict(self.headers)
+        if self.time:
+            headers["Date"] = format_datetime(self.time().astimezone(UTC), usegmt=True)
+        return headers
+
     def _page(self, request: httpx.Request, query: dict[str, str], items: list) -> httpx.Response:
         size = self.page_size or int(query.get("per_page", 30))
         page = int(query.get("page", 1))
         chunk = items[(page - 1) * size : page * size]
-        headers = dict(self.headers)
+        headers = self._headers()
         if page * size < len(items):
             next_query = urlencode({**query, "page": page + 1})
             next_url = f"{request.url.scheme}://{request.url.host}{request.url.path}?{next_query}"

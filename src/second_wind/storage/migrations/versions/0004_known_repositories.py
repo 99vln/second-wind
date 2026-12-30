@@ -1,4 +1,5 @@
-"""The repositories GitHub has listed, and which are in doubt (ADR-0006).
+"""The repositories GitHub has listed, which are in doubt, and GitHub's time of the last full
+pass (ADR-0006).
 
 Revision ID: 0004
 Revises: 0003
@@ -28,7 +29,10 @@ def upgrade() -> None:
         "INSERT INTO known_repositories (repo_id, full_name) "
         "SELECT repo_id, full_name FROM scanned_repositories"
     )
+    # Left empty: a time of the PC's clock proves nothing.
+    op.add_column("sync_state", sa.Column("last_full_scan_github_at", sa.DateTime()))
 
 
 def downgrade() -> None:
+    op.drop_column("sync_state", "last_full_scan_github_at")
     op.drop_table("known_repositories")

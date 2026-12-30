@@ -31,7 +31,12 @@ No game number changes, so `RULE_VERSION` stays at 1.
 1. **Pending death.** When the rebuilt state says the dragon died and no death is recorded, the
    death is pending. The dragon is not dead yet: the app does not show it as dead and lays no egg.
 2. **Complete check.** A pending death makes a full pass due, until one that started after the
-   time of death has reached the end of the repository list. The daily full pass is unchanged.
+   time of death has reached the end of the repository list. When a pass started is told by
+   GitHub, not by the PC: every full pass that reaches the end of the list, daily or not, stores
+   the time in the `Date` header of its first response (the first page of the list), and only
+   that time, strictly later than the death, proves the check. Without a readable `Date` there,
+   the pass ends normally but proves nothing, and the earlier proof is kept. The daily full pass
+   is unchanged.
 3. **Repositories in doubt.** A repository is in doubt when its last read failed, when its last
    read skipped a commit it could not understand, or when the app knew it and GitHub no longer
    lists it. The doubt is stored, and ends only when the repository is read again with nothing
@@ -80,13 +85,23 @@ No game number changes, so `RULE_VERSION` stays at 1.
 - **Look for the commits through another GitHub API.** The others see only the default branch or
   recent events (ADR-0002), and lost access would likely affect them too. Rejected.
 - **Use GitHub's time instead of the PC's clock.** The dragon must also live while offline, so the
-  app would need both clocks and a rule for when they disagree. Rejected.
+  app would need both clocks and a rule for when they disagree. Rejected. This is about the
+  dragon's life; the time that proves a complete check is GitHub's (decision 2), because that
+  check only happens in contact with GitHub.
+- **Accept the PC's time for a pass when the clock was confirmed right.** A clock within the 10
+  minutes, or corrected between the start of the sync and the first response, would still date a
+  pass after a death it came before. Rejected.
 
 ## Consequences
 
 - A pending death costs one extra full pass: about one request per repository, more for branches
   that moved.
-- The database has to keep the repositories in doubt, with their names, across restarts.
+- The database has to keep the repositories in doubt, with their names, across restarts. Its
+  table keeps every repository GitHub has ever listed, not only those in doubt, to notice the
+  ones that disappear.
+- While a death is pending and the PC's clock is ahead, the full pass repeats at every sync until
+  GitHub's time is past the death. The same happens while the first response has no readable
+  `Date`.
   `last_success_at` alone no longer allows a death to be recorded.
 - A repository the player deleted is in doubt too, because the app cannot tell deletion from lost
   access. The app asks about it at each death.

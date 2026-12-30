@@ -46,7 +46,9 @@ class CommitStore:
             state = session.get(SyncState, _STATE_ID)
             if state is None:
                 return SyncCursor(last_success_at=None, last_full_scan_at=None)
-            return SyncCursor(state.last_success_at, state.last_full_scan_at)
+            return SyncCursor(
+                state.last_success_at, state.last_full_scan_at, state.last_full_scan_github_at
+            )
 
     def mark_success(self, at: datetime) -> None:
         """Record a sync that finished without errors."""
@@ -55,11 +57,16 @@ class CommitStore:
             state.last_success_at = at
             session.add(state)
 
-    def mark_full_scan(self, at: datetime) -> None:
-        """Record a full pass that reached the end of the repository list."""
+    def mark_full_scan(self, at: datetime, *, github_at: datetime | None) -> None:
+        """Record a full pass that reached the end of the repository list.
+
+        ``at`` is the PC's time. Without ``github_at`` the earlier one is kept.
+        """
         with Session(self._engine) as session, session.begin():
             state = session.get(SyncState, _STATE_ID) or SyncState(id=_STATE_ID)
             state.last_full_scan_at = at
+            if github_at is not None:
+                state.last_full_scan_github_at = github_at
             session.add(state)
 
     def progress(self, repo_id: int) -> RepositoryProgress | None:

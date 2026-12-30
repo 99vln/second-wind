@@ -30,7 +30,7 @@ class CommitStore(Protocol):
 
     def mark_success(self, at: datetime) -> None: ...
 
-    def mark_full_scan(self, at: datetime) -> None: ...
+    def mark_full_scan(self, at: datetime, *, github_at: datetime | None) -> None: ...
 
     def progress(self, repo_id: int) -> RepositoryProgress | None: ...
 
@@ -97,9 +97,12 @@ def is_full_scan_due(cursor: SyncCursor, now: datetime, tz: ZoneInfo) -> bool:
 
 
 def is_death_check_due(cursor: SyncCursor, pending_death: datetime | None) -> bool:
-    """A pending death needs a full pass that started after it and reached the end of the list."""
-    last = cursor.last_full_scan_at
-    return pending_death is not None and (last is None or last <= pending_death)
+    """A pending death needs a full pass that started after it and reached the end of the list.
+
+    When it started is told by GitHub's time, never by the PC's clock.
+    """
+    proof = cursor.last_full_scan_github_at
+    return pending_death is not None and (proof is None or proof <= pending_death)
 
 
 def needs_scan(repo: Repository, progress: RepositoryProgress | None, *, full_scan: bool) -> bool:
@@ -156,7 +159,8 @@ class CommitSync:
         repos_scanned = branches_scanned = new_commits = 0
         failed: list[str] = []
         listed: set[int] = set()
-        for repo in self._client.list_repositories():
+        list_times: list[datetime | None] = []
+        for repo in self._client.list_repositories(on_server_time=list_times.append):
             listed.add(repo.id)
             self._store.note_listed(repo.id, repo.full_name)
             progress = self._store.progress(repo.id)
@@ -183,7 +187,7 @@ class CommitSync:
         # Only reached when the whole list was read.
         self._store.mark_unlisted(listed)
         if full_scan:
-            self._store.mark_full_scan(started_at)
+            self._store.mark_full_scan(started_at, github_at=list_times[0])
         if not failed:
             self._store.mark_success(started_at)
         return SyncReport(

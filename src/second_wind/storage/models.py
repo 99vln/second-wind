@@ -115,6 +115,7 @@ class SyncState(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     last_success_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     last_full_scan_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    last_full_scan_github_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
 
 class CurrentDragon(Base):

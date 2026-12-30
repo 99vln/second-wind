@@ -114,13 +114,19 @@ def parse_token_expiration(value: str) -> datetime | None:
     return None
 
 
-def check_clock(date_header: str | None, now: datetime) -> ClockStatus:
-    """Compare the PC's time with the ``Date`` header of a response that has just arrived."""
+def parse_server_time(date_header: str | None) -> datetime | None:
+    """GitHub's time from a ``Date`` header, in UTC, or None if it cannot be read."""
     try:
         server = parsedate_to_datetime(date_header or "")
+        return None if server.tzinfo is None else server.astimezone(UTC)
     except (TypeError, ValueError, OverflowError):
-        return ClockStatus.UNCHECKED
-    if server.tzinfo is None:
+        return None
+
+
+def check_clock(date_header: str | None, now: datetime) -> ClockStatus:
+    """Compare the PC's time with the ``Date`` header of a response that has just arrived."""
+    server = parse_server_time(date_header)
+    if server is None:
         return ClockStatus.UNCHECKED
     return ClockStatus.RIGHT if abs(now - server) <= CLOCK_TOLERANCE else ClockStatus.WRONG
 
@@ -306,7 +312,13 @@ class GitHubClient:
             return datetime.fromtimestamp(int(reset), UTC)
         return None
 
-    def _pages(self, path: str, params: dict[str, str | int]) -> Iterator[list[Any]]:
+    def _pages(
+        self,
+        path: str,
+        params: dict[str, str | int],
+        *,
+        on_first_response: Callable[[httpx.Response], None] = lambda _: None,
+    ) -> Iterator[list[Any]]:
         """Yield each page of a list endpoint, following ``Link: rel="next"``.
 
         Pages are fetched lazily: a caller that stops iterating sends no more requests. A link
@@ -315,6 +327,7 @@ class GitHubClient:
         # Decided from the first path: GitHub's next-page links use another form of it.
         of_repository = path.startswith("/repos/")
         response = self._get(path, {**params, "per_page": PAGE_SIZE}, of_repository=of_repository)
+        on_first_response(response)
         for number in range(1, MAX_PAGES + 1):
             try:
                 page = response.json()
@@ -354,10 +367,20 @@ class GitHubClient:
             raise GitHubError(200, "/user")
         return login
 
-    def list_repositories(self) -> Iterator[Repository]:
-        """Every repository the token can read, most recently pushed first."""
+    def list_repositories(
+        self, *, on_server_time: Callable[[datetime | None], None] = lambda _: None
+    ) -> Iterator[Repository]:
+        """Every repository the token can read, most recently pushed first.
+
+        ``on_server_time`` gets the time of the first response, before any repository.
+        """
         path = "/user/repos"
-        for page in self._pages(path, {"sort": "pushed", "direction": "desc"}):
+        pages = self._pages(
+            path,
+            {"sort": "pushed", "direction": "desc"},
+            on_first_response=lambda r: on_server_time(parse_server_time(r.headers.get("date"))),
+        )
+        for page in pages:
             for item in page:
                 try:
                     repo = _repository_from_json(item)

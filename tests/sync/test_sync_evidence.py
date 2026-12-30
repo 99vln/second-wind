@@ -11,10 +11,11 @@ from pathlib import Path
 import httpx
 import pytest
 from fakes.github import FakeCommit, FakeRepo
-from fakes.world import OLD_PUSH, START, World, at
+from fakes.world import BIRTH, OLD_PUSH, START, TZ, World, at
 
 from second_wind.storage.database import open_database
 from second_wind.storage.store import CommitStore
+from second_wind.sync.commit_sync import CommitSync
 from second_wind.sync.github import GitHubUnreachable, RateLimited, TokenRejected
 from second_wind.sync.loop import SyncStatus, attempt_sync
 
@@ -552,7 +553,11 @@ def test_a_failed_repository_is_recorded_when_a_later_repository_is_rate_limited
 
 
 def web_commit_after_the_daily_pass(world: World) -> None:
-    """A commit made on github.com after today's full pass: the head moves, ``pushed_at`` not."""
+    """A commit made on github.com after today's full pass: the head moves, ``pushed_at`` not.
+
+    GitHub's clock agrees with the PC's.
+    """
+    world.github.time = world.clock.now
     repo = world.github.add(clean_repo(1, "player/game"))
     world.run()
     world.clock.advance(TEN_MINUTES)
@@ -578,6 +583,7 @@ def test_a_full_pass_started_at_the_instant_of_death_does_not_count(world: World
 
 
 def test_a_full_pass_started_after_the_death_is_not_repeated(world: World) -> None:
+    world.github.time = world.clock.now
     world.github.add(clean_repo(1, "player/game"))
     world.run()
     world.clock.advance(TEN_MINUTES)
@@ -592,6 +598,7 @@ def test_a_full_pass_started_after_the_death_is_not_repeated(world: World) -> No
 
 
 def test_the_daily_full_pass_counts_if_it_started_after_the_death(world: World) -> None:
+    world.github.time = world.clock.now
     world.github.add(clean_repo(1, "player/game"))
     world.run()
     world.clock.advance(TEN_MINUTES)
@@ -605,6 +612,7 @@ def test_the_daily_full_pass_counts_if_it_started_after_the_death(world: World) 
 def test_a_full_pass_with_a_failed_repository_still_reaches_the_end_of_the_list(
     world: World,
 ) -> None:
+    world.github.time = world.clock.now
     world.github.add(clean_repo(1, "player/bad", at(17)))
     world.github.add(clean_repo(2, "player/ok", at(16)))
     world.run()
@@ -622,6 +630,7 @@ def test_a_full_pass_with_a_failed_repository_still_reaches_the_end_of_the_list(
 
 @pytest.mark.parametrize("answer", STOPS)
 def test_a_full_pass_interrupted_in_a_repository_does_not_count(world: World, answer) -> None:
+    world.github.time = world.clock.now
     world.github.add(clean_repo(1, "player/game"))
     world.run()
     world.clock.advance(TEN_MINUTES)
@@ -638,6 +647,7 @@ def test_a_full_pass_interrupted_in_a_repository_does_not_count(world: World, an
 
 def test_a_full_pass_interrupted_in_the_repository_list_does_not_count(tmp_path: Path) -> None:
     world = World(tmp_path, page_size=1)
+    world.github.time = world.clock.now
     world.github.add(clean_repo(1, "player/a", at(17)))
     world.github.add(clean_repo(2, "player/b", at(16)))
     world.run()
@@ -657,6 +667,7 @@ def test_a_full_pass_interrupted_in_the_repository_list_does_not_count(tmp_path:
 
 
 def test_a_pending_death_reads_repositories_in_doubt_at_every_sync(world: World) -> None:
+    world.github.time = world.clock.now
     world.github.add(skipped_repo(1, "player/doubt", at(17)))
     world.github.add(clean_repo(2, "player/ok", at(16)))
     world.run()
@@ -673,6 +684,7 @@ def test_a_pending_death_reads_repositories_in_doubt_at_every_sync(world: World)
 
 
 def test_a_commit_that_becomes_readable_is_found_while_a_death_is_pending(world: World) -> None:
+    world.github.time = world.clock.now
     repo = world.github.add(skipped_repo(1, "player/doubt"))
     world.run()
 
@@ -685,6 +697,7 @@ def test_a_commit_that_becomes_readable_is_found_while_a_death_is_pending(world:
 
 
 def test_a_returned_repository_is_read_while_a_death_is_pending(world: World) -> None:
+    world.github.time = world.clock.now
     repo = world.github.add(clean_repo(1, "player/game"))
     world.run()
     world.github.repos.remove(repo)
@@ -700,6 +713,7 @@ def test_a_returned_repository_is_read_while_a_death_is_pending(world: World) ->
 
 
 def test_a_gone_repository_is_not_asked_for_while_a_death_is_pending(world: World) -> None:
+    world.github.time = world.clock.now
     repo = world.github.add(clean_repo(1, "player/game"))
     world.run()
     world.github.repos.remove(repo)
@@ -908,3 +922,232 @@ def test_a_sync_with_a_failed_repository_does_not_move_the_last_success(world: W
 
     assert doubts(world.store) == [(1, "player/game", "failed")]
     assert world.store.cursor().last_success_at is None
+
+
+# --- The time of a full pass is GitHub's ---------------------------------------------------
+#
+# GitHub's time (the ``Date`` header) is the real time; the fake clock is the PC's.
+
+THREE_HOURS = timedelta(hours=3)
+FOUR_HOURS = timedelta(hours=4)
+
+
+def github_at(world: World, moment: datetime) -> None:
+    world.github.headers = {"Date": http_date(moment)}
+
+
+def sync_at(world: World, real: datetime, *, pc_ahead: timedelta = timedelta(0), death=None):
+    world.clock.current = real + pc_ahead
+    github_at(world, real)
+    return run_pending(world, death)
+
+
+def web_commit(repo: FakeRepo, moment: datetime) -> None:
+    """A commit made on github.com: the head moves, ``pushed_at`` does not."""
+    repo.branches["main"].insert(0, FakeCommit("web", moment))
+
+
+def reopen(world: World, tmp_path: Path) -> None:
+    world.store._engine.dispose()
+    world.store = CommitStore(open_database(tmp_path / "game.db"))
+    world.sync = CommitSync(
+        client=world.client,
+        store=world.store,
+        clock=world.clock,
+        player_login="player",
+        birth=BIRTH,
+        tz=TZ,
+    )
+
+
+def test_a_pass_made_with_the_clock_hours_ahead_does_not_hide_a_commit_made_in_time(
+    tmp_path: Path,
+) -> None:
+    world = World(tmp_path)
+    repo = world.github.add(clean_repo(1, "player/game"))
+    sync_at(world, START, pc_ahead=THREE_HOURS)
+    web_commit(repo, START + TEN_MINUTES)
+    reopen(world, tmp_path)
+
+    # The clock has been corrected. Still 18 December in Sao Paulo.
+    sync_at(world, START + FOUR_HOURS, death=START + 2 * TEN_MINUTES)
+
+    assert "web" in world.counted()
+
+
+def test_a_clock_ten_minutes_ahead_does_not_hide_a_commit_made_in_time(world: World) -> None:
+    repo = world.github.add(clean_repo(1, "player/game"))
+    sync_at(world, START, pc_ahead=TEN_MINUTES)
+    web_commit(repo, START + timedelta(minutes=2))
+
+    death = START + timedelta(minutes=5)
+    sync_at(world, START + 2 * TEN_MINUTES, pc_ahead=TEN_MINUTES, death=death)
+
+    assert "web" in world.counted()
+
+
+def test_a_clock_corrected_before_the_first_response_does_not_date_the_pass(world: World) -> None:
+    repo = world.github.add(clean_repo(1, "player/game"))
+
+    def correct_the_clock(_: httpx.Request) -> None:
+        if len(world.github.requests) == 1:
+            world.clock.current = START
+
+    world.github.on_request = correct_the_clock
+    sync_at(world, START, pc_ahead=THREE_HOURS)
+    world.github.on_request = None
+    web_commit(repo, START + TEN_MINUTES)
+
+    sync_at(world, START + FOUR_HOURS, death=START + 2 * TEN_MINUTES)
+
+    assert "web" in world.counted()
+
+
+def test_a_pass_dated_at_the_instant_of_death_by_github_is_not_proof(world: World) -> None:
+    world.github.add(clean_repo(1, "player/game"))
+    sync_at(world, START, pc_ahead=THREE_HOURS)
+
+    report = sync_at(world, START + FOUR_HOURS, death=START)
+
+    assert report.full_scan
+
+
+def test_a_daily_pass_is_proof_by_githubs_time_even_with_the_clock_behind(world: World) -> None:
+    world.github.add(clean_repo(1, "player/game"))
+    sync_at(world, START, pc_ahead=-THREE_HOURS)
+
+    report = sync_at(world, START + TEN_MINUTES, death=START - ONE_SECOND)
+
+    assert not report.full_scan
+    assert world.github.paths() == ["/user/repos"]
+
+
+def test_full_passes_repeat_until_githubs_time_is_past_the_death(world: World) -> None:
+    world.github.add(clean_repo(1, "player/game"))
+    sync_at(world, START, pc_ahead=THREE_HOURS)
+    death = START + ONE_HOUR
+
+    full_scans = [
+        sync_at(world, START + after, pc_ahead=THREE_HOURS, death=death).full_scan
+        for after in (TEN_MINUTES, 2 * TEN_MINUTES, ONE_HOUR + ONE_SECOND, ONE_HOUR + TEN_MINUTES)
+    ]
+
+    assert full_scans == [True, True, True, False]
+
+
+NO_USABLE_DATE = [None, "yesterday", "Fri, 18 Dec 2026 17:00:00 -0000"]
+
+
+def date_only_after_the_first_response(world: World, first: str | None, real: datetime) -> None:
+    """The first page of the repository list has ``first``; every later response is dated."""
+
+    def on_request(request: httpx.Request) -> None:
+        if len(world.github.requests) > 1:
+            github_at(world, real)
+        else:
+            world.github.headers = {} if first is None else {"Date": first}
+
+    world.github.on_request = on_request
+
+
+@pytest.mark.parametrize("first", NO_USABLE_DATE, ids=["missing", "words", "no-zone"])
+def test_a_pass_whose_first_response_has_no_readable_date_is_not_proof(
+    world: World, first: str | None
+) -> None:
+    world.github.add(clean_repo(1, "player/game"))
+    death = START + ONE_HOUR
+    date_only_after_the_first_response(world, first, START + 2 * ONE_HOUR)
+    world.clock.current = START + 2 * ONE_HOUR
+    assert run_pending(world, death).succeeded
+    mend(world)
+
+    report = sync_at(world, START + THREE_HOURS, death=death)
+
+    assert report.full_scan
+
+
+def test_the_date_of_a_later_page_of_the_list_is_not_proof(tmp_path: Path) -> None:
+    world = World(tmp_path, page_size=1)
+    world.github.add(clean_repo(1, "player/a", at(17)))
+    world.github.add(clean_repo(2, "player/b", at(16)))
+    death = START + ONE_HOUR
+    date_only_after_the_first_response(world, None, START + 2 * ONE_HOUR)
+    world.clock.current = START + 2 * ONE_HOUR
+    run_pending(world, death)
+    mend(world)
+
+    report = sync_at(world, START + THREE_HOURS, death=death)
+
+    assert report.full_scan
+
+
+def test_the_proof_is_the_date_of_the_first_response_not_of_a_later_one(world: World) -> None:
+    world.github.add(clean_repo(1, "player/game"))
+    death = START + ONE_HOUR
+    date_only_after_the_first_response(world, http_date(START), START + 2 * ONE_HOUR)
+    world.clock.current = START + 2 * ONE_HOUR
+    run_pending(world, death)
+    mend(world)
+
+    report = sync_at(world, START + THREE_HOURS, death=death)
+
+    assert report.full_scan
+
+
+def test_a_pass_without_a_date_keeps_the_previous_proof(world: World) -> None:
+    world.github.add(clean_repo(1, "player/game"))
+    sync_at(world, START)
+    world.clock.current = START + 2 * ONE_HOUR
+    date_only_after_the_first_response(world, None, START + 2 * ONE_HOUR)
+    assert run_pending(world, START + ONE_HOUR).full_scan
+    mend(world)
+
+    report = sync_at(world, START + THREE_HOURS, death=START - ONE_HOUR)
+
+    assert not report.full_scan
+
+
+def interrupt_a_full_pass_after_the_first(world: World, answer) -> None:
+    """A proof dated ``START``, then a pass two hours later that stops in a repository."""
+    world.github.add(clean_repo(1, "player/game"))
+    sync_at(world, START)
+    answer_when(world, lambda r: r.url.path.endswith("/branches"), answer)
+    with pytest.raises(STOPPED):
+        sync_at(world, START + 2 * ONE_HOUR, death=START + ONE_HOUR)
+    mend(world)
+
+
+@pytest.mark.parametrize("answer", STOPS)
+def test_an_interrupted_full_pass_keeps_the_previous_proof(world: World, answer) -> None:
+    interrupt_a_full_pass_after_the_first(world, answer)
+
+    report = sync_at(world, START + THREE_HOURS, death=START - ONE_HOUR)
+
+    assert not report.full_scan
+
+
+@pytest.mark.parametrize("answer", STOPS)
+def test_an_interrupted_full_pass_does_not_become_the_proof(world: World, answer) -> None:
+    interrupt_a_full_pass_after_the_first(world, answer)
+
+    report = sync_at(world, START + THREE_HOURS, death=START + ONE_HOUR)
+
+    assert report.full_scan
+
+
+@pytest.mark.parametrize(
+    "github_minus_pc", [-THREE_HOURS, THREE_HOURS, None], ids=["pc-ahead", "pc-behind", "no-date"]
+)
+def test_without_a_pending_death_an_unproven_pass_is_not_repeated_the_same_day(
+    world: World, github_minus_pc: timedelta | None
+) -> None:
+    world.github.add(clean_repo(1, "player/game"))
+    if github_minus_pc is not None:
+        github_at(world, START + github_minus_pc)
+    world.run()
+    world.clock.advance(TEN_MINUTES)
+
+    report = world.run()
+
+    assert not report.full_scan
+    assert world.github.paths() == ["/user/repos"]

@@ -11,6 +11,9 @@ class SyncCursor:
     """When the last sync with no errors started."""
     last_full_scan_at: datetime | None
     """When the last full pass (every repository, whatever its ``pushed_at``) started."""
+    last_full_scan_github_at: datetime | None = None
+    """GitHub's time at the start of the last full pass that has one. The only proof that a pass
+    started after a death: the PC's clock may be wrong (ADR-0006)."""
 
 
 @dataclass(frozen=True)
