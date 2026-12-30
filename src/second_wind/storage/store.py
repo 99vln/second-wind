@@ -1,6 +1,6 @@
 """Reads and writes commit events, outcomes and the sync cursor."""
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from contextlib import suppress
 from datetime import UTC, date, datetime
 
@@ -8,11 +8,17 @@ from sqlalchemy import Cast, Engine, LargeBinary, cast, delete, select
 from sqlalchemy.orm import Session
 
 from second_wind.core.commits import Outcome, RawCommit, Reason
-from second_wind.core.sync_state import RepositoryProgress, SyncCursor
+from second_wind.core.sync_state import (
+    DoubtReason,
+    RepositoryDoubt,
+    RepositoryProgress,
+    SyncCursor,
+)
 from second_wind.storage.models import (
     BranchHead,
     CommitEvent,
     CommitOutcome,
+    KnownRepository,
     RepositoryCommit,
     ScannedRepository,
     SyncState,
@@ -65,6 +71,46 @@ class CommitStore:
         """Make the next sync read this repository again. Stored branch heads are kept."""
         with Session(self._engine) as session, session.begin():
             session.execute(delete(ScannedRepository).where(ScannedRepository.repo_id == repo_id))
+
+    def note_listed(self, repo_id: int, full_name: str) -> None:
+        """Remember a repository GitHub listed, under its current name."""
+        with Session(self._engine) as session, session.begin():
+            repo = session.get(KnownRepository, repo_id)
+            if repo is None:
+                session.add(KnownRepository(repo_id=repo_id, full_name=full_name))
+            else:
+                repo.full_name = full_name
+
+    def mark_doubt(self, repo_id: int, reason: DoubtReason) -> None:
+        """Put a listed repository in doubt, or change why it is."""
+        self._set_doubt(repo_id, reason.value)
+
+    def clear_doubt(self, repo_id: int) -> None:
+        """Only for a repository that has just been read with nothing skipped."""
+        self._set_doubt(repo_id, None)
+
+    def _set_doubt(self, repo_id: int, doubt: str | None) -> None:
+        with Session(self._engine) as session, session.begin():
+            session.get_one(KnownRepository, repo_id).doubt = doubt
+
+    def mark_unlisted(self, listed: Collection[int]) -> None:
+        """Put in doubt every known repository that is not in ``listed``, the whole list."""
+        with Session(self._engine) as session, session.begin():
+            for repo in session.scalars(select(KnownRepository)):
+                if repo.repo_id not in listed:
+                    repo.doubt = DoubtReason.GONE.value
+
+    def doubts(self) -> list[RepositoryDoubt]:
+        """The repositories in doubt, by repository id."""
+        with Session(self._engine) as session:
+            rows = session.scalars(
+                select(KnownRepository)
+                .where(KnownRepository.doubt.is_not(None))
+                .order_by(KnownRepository.repo_id)
+            )
+            return [
+                RepositoryDoubt(row.repo_id, row.full_name, DoubtReason(row.doubt)) for row in rows
+            ]
 
     def due_future_commits(self, now: datetime) -> list[RawCommit]:
         """Commits judged as dated in the future whose time has arrived."""

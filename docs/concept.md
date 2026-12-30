@@ -54,7 +54,7 @@ new commits, and they count too. Keeping the dragon alive honestly is your choic
 | Sick | 5 dragon days (80 awake hours) without commits | Weak grey flame; each commit stops the decline, and 3 commits in one day cure it |
 | Dead | 10 dragon days (160 awake hours) without commits | Moves to the memorial; a new egg appears |
 | Hibernating | Vacation mode | Asleep, nothing advances, nothing is lost |
-| Lost contact | GitHub cannot be reached or the token expired | A distinct look, never confused with hunger |
+| Lost contact | GitHub cannot be reached, the token expired, or a death is waiting for your answer about a repository that cannot be checked | A distinct look, never confused with hunger |
 
 - **Awake hours:** hunger counts only the hours the dragon is awake, from 07:00 to 23:00 local
   time, so one dragon day is 16 awake hours. Every counted commit sets the count back to zero.
@@ -62,15 +62,26 @@ new commits, and they count too. Keeping the dragon alive honestly is your choic
 - **Sickness stays:** a sick dragon stays sick after a commit until it eats 3 commits on the
   same local day, all made at or after the moment it fell sick. Until then, each commit still
   stops the decline.
-- **Death is final:** the app records a death after a successful sync that started after it;
-  until then the dragon shows its last confirmed state. From then on, no commit found later, no
-  change of time zone and no change to the rules brings the dragon back. The next egg is laid
-  at the moment of death, so commits made from that moment on hatch the next dragon.
+- **Death is final:** the app records a death only after it has checked every repository again,
+  starting after the moment of death; until then the dragon shows its last confirmed state (or
+  lost contact while the app asks you), is not shown as dead, and no new egg appears. If a
+  commit made in time turns up, the dragon lives on. If none does and some repository could not
+  be checked, the app names it and you choose: fix the access and check again, or go on without
+  it, which records the death. Your answer covers only that death and the repositories it named.
+  From then on, no commit found later, no change of time zone and no change to the rules brings
+  the dragon back. The next egg is laid at the moment of death, so commits made from that moment
+  on hatch the next dragon.
+- **The PC's clock:** if it differs from GitHub's by more than 10 minutes, or cannot be checked,
+  the app records no death, lays no first egg and lays no egg again after a clock change until
+  it can, and says so.
 - **Growth:** egg, hatchling, young, adult, elder, by level.
 - **Age:** 1 full day (24 hours) alive = 1 dragon year ("Ember lived to 238 years").
 - **Vacation mode:** announced in advance, limited days per month.
 - **Lost contact:** the app warns 7 days before the token expires. When contact returns, missed
-  commits are counted on the days they were made.
+  commits are counted on the days they were made. While a sync cannot finish (offline, a
+  rejected or expired token, a rate limit, an unusable repository list), a pending death waits
+  and nothing is asked. A repository that cannot be checked (it fails, has a commit the app
+  cannot read, or is no longer listed) matters only when a death is pending.
 
 ## Food and coins
 
