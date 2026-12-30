@@ -26,13 +26,24 @@ class Dragon:
 
 
 def clean_name(name: str) -> str:
-    """The name as it is saved: no spaces at the ends, 1 to ``MAX_NAME_LENGTH`` characters."""
+    """The name as it is saved, or ``InvalidNameError`` for a name that cannot be given."""
+    cleaned = trim_name(name)
+    if not any(unicodedata.category(character)[0] in _VISIBLE_CLASSES for character in cleaned):
+        raise InvalidNameError("a name needs a letter, number, punctuation mark or symbol")
+    return cleaned
+
+
+def trim_name(name: str) -> str:
+    """The checks every saved name passes: no control characters or line breaks, and 1 to
+    ``MAX_NAME_LENGTH`` characters without the spaces at the ends.
+
+    A saved name that fails them is damaged, so tightening them would make a saved dragon
+    unreadable. A new rule about what may be typed belongs in ``clean_name``.
+    """
     # Checked before stripping, which would silently drop a line break at either end.
     if any(unicodedata.category(character) in _REFUSED_CATEGORIES for character in name):
         raise InvalidNameError("a name cannot hold control characters or line breaks")
     cleaned = name.strip()
     if not 1 <= len(cleaned) <= MAX_NAME_LENGTH:
         raise InvalidNameError(f"a name has 1 to {MAX_NAME_LENGTH} characters")
-    if not any(unicodedata.category(character)[0] in _VISIBLE_CLASSES for character in cleaned):
-        raise InvalidNameError("a name needs a letter, number, punctuation mark or symbol")
     return cleaned

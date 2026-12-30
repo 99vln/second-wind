@@ -175,6 +175,98 @@ def test_two_openings_at_once_get_the_same_single_egg(tmp_path: Path) -> None:
     assert len(stored_rows(path)) == 1
 
 
+@dataclass
+class PausingClock:
+    """Gives ``time``, but only after another opening finishes, or after two seconds.
+
+    Two seconds is under SQLite's 5 second wait for the write lock, so an opening blocked behind
+    this one still gets in.
+    """
+
+    time: datetime
+    asked: threading.Event
+    other_done: threading.Event
+
+    def now(self) -> datetime:
+        self.asked.set()
+        self.other_done.wait(timeout=2)
+        return self.time
+
+
+def test_the_time_is_read_only_once_the_write_lock_is_held(tmp_path: Path) -> None:
+    """The opening with the earlier time starts first and is made to finish last. Had it read the
+    time before taking the lock, the later egg would look like a clock set back and be moved.
+    """
+    path = tmp_path / "game.db"
+    engines = [open_database(path), open_database(path)]
+    asked, other_done = threading.Event(), threading.Event()
+    earlier = DragonStore(engines[0], PausingClock(EGG, asked, other_done))
+    later = DragonStore(engines[1], FakeClock(EGG + timedelta(minutes=1)))
+
+    def open_later() -> Dragon:
+        try:
+            return later.open_egg()
+        finally:
+            other_done.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(earlier.open_egg)
+        assert asked.wait(timeout=10)
+        second = pool.submit(open_later)
+        dragons = [first.result(), second.result()]
+    for engine in engines:
+        engine.dispose()
+
+    assert dragons == [Dragon(egg_laid_at=EGG, name=None)] * 2
+    assert stored_rows(path) == [(1, STORED_EGG, None)]
+
+
+@dataclass
+class NamingClock:
+    """Holds a naming at its look at the time, after the name check, until the other one is there
+    too. With the write lock only one gets that far, and its wait times out.
+    """
+
+    meeting: threading.Barrier
+
+    def now(self) -> datetime:
+        with suppress(threading.BrokenBarrierError):
+            self.meeting.wait(timeout=2)
+        return EGG + 2 * HOUR
+
+
+def test_two_namings_at_once_save_only_the_name_of_the_one_that_succeeds(tmp_path: Path) -> None:
+    path = tmp_path / "game.db"
+    hatched_database(path)
+    engines = [open_database(path), open_database(path)]
+    meeting = threading.Barrier(2)
+
+    def naming(engine_and_name: tuple) -> Dragon | None:
+        engine, name = engine_and_name
+        try:
+            return DragonStore(engine, NamingClock(meeting)).name_dragon(name)
+        except NameRefusedError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(naming, zip(engines, ["Ember", "Cinder"], strict=True)))
+    for engine in engines:
+        engine.dispose()
+
+    saved = [dragon.name for dragon in results if dragon is not None]
+    assert len(saved) == 1
+    assert stored_rows(path) == [(1, STORED_EGG, saved[0])]
+
+
+def test_a_saved_name_the_input_rule_would_now_refuse_still_opens(tmp_path: Path) -> None:
+    """Reading a saved name looks for damage only; a visible character is asked for when naming."""
+    path = tmp_path / "game.db"
+    hatched_database(path)
+    break_a_reference(path, "UPDATE current_dragon SET name = char(8203)")
+
+    assert open_egg(path, EGG + 2 * HOUR) == Dragon(egg_laid_at=EGG, name="\u200b")
+
+
 # --- the life state after reopening -----------------------------------------------------------
 
 

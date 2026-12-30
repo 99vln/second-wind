@@ -25,7 +25,8 @@ else is stored. It does not record deaths. No game number changes, so `RULE_VERS
 5. **The name** is accepted only once the egg has hatched. Spaces at both ends are removed, 1 to
    20 characters are kept, and control characters and line breaks are refused. At least one
    character must be a letter, number, punctuation mark or symbol (by Unicode category), so a name
-   of only zero-width characters is refused. A saved name never changes.
+   of only zero-width characters is refused. That last rule applies only when a name is given:
+   reading a saved name checks for damage alone. A saved name never changes.
 6. **Damage stops the read.** A row that cannot be trusted raises an error that never holds the
    stored value: the dragon row, any commit outcome, a counted commit with no event, an event
    with no outcome, or the `author_date` of a counted commit. No meal is ever left out, because a

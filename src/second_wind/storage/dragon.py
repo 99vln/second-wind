@@ -7,7 +7,7 @@ from sqlalchemy import Engine, LargeBinary, cast, select, text, update
 from sqlalchemy.orm import Session
 
 from second_wind.core.clock import Clock
-from second_wind.core.dragon import Dragon, clean_name
+from second_wind.core.dragon import Dragon, clean_name, trim_name
 from second_wind.core.life import has_hatched
 from second_wind.storage.models import CurrentDragon
 from second_wind.storage.store import read_meals, stored_utc
@@ -98,7 +98,7 @@ def _read(session: Session) -> Dragon | None:
         if int(row_id) != _DRAGON_ID:
             raise ValueError("not the current row")
         saved = None if name is None else name.decode()
-        if saved is not None and clean_name(saved) != saved:
+        if saved is not None and trim_name(saved) != saved:
             raise ValueError("not a saved name")
         return Dragon(stored_utc(laid_at), saved)
     # Raised out here so that no exception holding the value is chained to it.
