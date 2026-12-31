@@ -86,6 +86,17 @@ class ScannedRepository(Base):
     """The ``pushed_at`` GitHub reported before the last successful read."""
 
 
+class KnownRepository(Base):
+    """Every repository GitHub has listed, and why it is in doubt, if it is (ADR-0006)."""
+
+    __tablename__ = "known_repositories"
+
+    repo_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(200))
+    """The name in the last list that had it. The id stays when a repository is renamed."""
+    doubt: Mapped[str | None] = mapped_column(String(16))
+
+
 class BranchHead(Base):
     """The last head SHA scanned on one branch. A branch whose head has not moved is skipped."""
 
@@ -104,6 +115,7 @@ class SyncState(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     last_success_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     last_full_scan_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    last_full_scan_github_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
 
 class CurrentDragon(Base):

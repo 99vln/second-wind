@@ -3,6 +3,10 @@
 - Status: Accepted
 - Date: 2026-12-20
 
+> Superseded in part by [ADR-0006](0006-death-needs-a-complete-check.md): what must happen before
+> a death is recorded (in rule 9, a successful sync that started after the time of death is no
+> longer what allows it). A recorded death is still final, and the rest of this ADR still applies.
+
 ## Context
 
 The game design ([life cycle](../concept.md#life-cycle)) says a dragon is hungry after 2 days

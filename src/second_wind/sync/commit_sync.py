@@ -1,7 +1,7 @@
-"""One sync: finds the player's new commits on GitHub and stores them (ADR-0002, ADR-0005)."""
+"""One sync: finds and stores the player's new commits (ADR-0002, ADR-0005, ADR-0006)."""
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
@@ -9,7 +9,13 @@ from zoneinfo import ZoneInfo
 
 from second_wind.core.clock import Clock
 from second_wind.core.commits import Outcome, RawCommit, interpret
-from second_wind.core.sync_state import RepositoryProgress, SyncCursor
+from second_wind.core.sync_state import (
+    ClockStatus,
+    DoubtReason,
+    RepositoryDoubt,
+    RepositoryProgress,
+    SyncCursor,
+)
 from second_wind.sync.github import Branch, GitHubClient, GitHubError, Repository
 
 log = logging.getLogger(__name__)
@@ -24,11 +30,21 @@ class CommitStore(Protocol):
 
     def mark_success(self, at: datetime) -> None: ...
 
-    def mark_full_scan(self, at: datetime) -> None: ...
+    def mark_full_scan(self, at: datetime, *, github_at: datetime | None) -> None: ...
 
     def progress(self, repo_id: int) -> RepositoryProgress | None: ...
 
     def forget_progress(self, repo_id: int) -> None: ...
+
+    def note_listed(self, repo_id: int, full_name: str) -> None: ...
+
+    def mark_doubt(self, repo_id: int, reason: DoubtReason) -> None: ...
+
+    def clear_doubt(self, repo_id: int) -> None: ...
+
+    def mark_unlisted(self, listed: Collection[int]) -> None: ...
+
+    def doubts(self) -> list[RepositoryDoubt]: ...
 
     def due_future_commits(self, now: datetime) -> list[RawCommit]: ...
 
@@ -64,6 +80,7 @@ class SyncReport:
     """Listed items that could not be read. A commit in both lists counts twice."""
     failed_repositories: tuple[str, ...] = field(default_factory=tuple)
     token_expires_at: datetime | None = None
+    clock_status: ClockStatus = ClockStatus.UNCHECKED
 
     @property
     def succeeded(self) -> bool:
@@ -77,6 +94,15 @@ def is_full_scan_due(cursor: SyncCursor, now: datetime, tz: ZoneInfo) -> bool:
     """
     last = cursor.last_full_scan_at
     return last is None or last > now or last.astimezone(tz).date() < now.astimezone(tz).date()
+
+
+def is_death_check_due(cursor: SyncCursor, pending_death: datetime | None) -> bool:
+    """A pending death needs a full pass that started after it and reached the end of the list.
+
+    When it started is told by GitHub's time, never by the PC's clock.
+    """
+    proof = cursor.last_full_scan_github_at
+    return pending_death is not None and (proof is None or proof <= pending_death)
 
 
 def needs_scan(repo: Repository, progress: RepositoryProgress | None, *, full_scan: bool) -> bool:
@@ -106,30 +132,46 @@ class CommitSync:
         self._tz = tz
         self._skipped_items = 0
 
-    def run_once(self) -> SyncReport:
+    def run_once(self, *, pending_death: datetime | None = None) -> SyncReport:
         """Run one sync.
 
         ``TokenRejected``, ``RateLimited`` and ``GitHubUnreachable`` stop the whole sync and are
         raised to the caller. An error that concerns one branch or one repository does not stop
         the others; that repository is marked failed and tried again at the next sync. Only a
         sync with no errors moves the last successful sync time.
+
+        ``pending_death`` is when the dragon died, if that death is not recorded yet. It makes a
+        full pass due and has the repositories in doubt read (ADR-0006).
         """
         started_at = self._clock.now()
         self._skipped_items = 0
+        self._client.reset_clock_check()
         cursor = self._store.cursor()
-        full_scan = is_full_scan_due(cursor, started_at, self._tz)
+        full_scan = is_full_scan_due(cursor, started_at, self._tz) or is_death_check_due(
+            cursor, pending_death
+        )
+        doubtful: set[int] = set()
+        if pending_death is not None:
+            doubtful = {doubt.repo_id for doubt in self._store.doubts()}
         # From the database alone, so it happens even when GitHub cannot be reached.
         self._judge_due_commits(started_at)
 
         repos_scanned = branches_scanned = new_commits = 0
         failed: list[str] = []
-        for repo in self._client.list_repositories():
-            if not needs_scan(repo, self._store.progress(repo.id), full_scan=full_scan):
+        listed: set[int] = set()
+        list_times: list[datetime | None] = []
+        for repo in self._client.list_repositories(on_server_time=list_times.append):
+            listed.add(repo.id)
+            self._store.note_listed(repo.id, repo.full_name)
+            progress = self._store.progress(repo.id)
+            if repo.id not in doubtful and not needs_scan(repo, progress, full_scan=full_scan):
                 continue
+            skipped_before = self._skipped_items
             try:
                 branches, commits, errors = self._scan_repository(repo)
             except GitHubError as error:  # The branch list itself failed.
                 branches, commits, errors = 0, 0, [error]
+                self._store.mark_doubt(repo.id, DoubtReason.FAILED)
             branches_scanned += branches
             new_commits += commits
             if errors:
@@ -139,9 +181,13 @@ class CommitSync:
                 failed.append(repo.full_name)
                 continue
             repos_scanned += 1
+            if self._skipped_items == skipped_before:
+                self._store.clear_doubt(repo.id)
 
+        # Only reached when the whole list was read.
+        self._store.mark_unlisted(listed)
         if full_scan:
-            self._store.mark_full_scan(started_at)
+            self._store.mark_full_scan(started_at, github_at=list_times[0])
         if not failed:
             self._store.mark_success(started_at)
         return SyncReport(
@@ -153,10 +199,8 @@ class CommitSync:
             skipped_items=self._skipped_items,
             failed_repositories=tuple(failed),
             token_expires_at=self._client.token_expires_at,
+            clock_status=self._client.clock_status,
         )
-
-    def _count_skipped(self) -> None:
-        self._skipped_items += 1
 
     def _judge(self, commit: RawCommit, now: datetime) -> Outcome:
         return interpret(commit, player_login=self._login, birth=self._birth, now=now, tz=self._tz)
@@ -180,9 +224,11 @@ class CommitSync:
             if known_heads.get(branch.name) == branch.head_sha:
                 continue
             try:
-                new += self._scan_branch(repo, branch)
+                new += self._scan_branch(repo, branch, failed_before=bool(errors))
             except GitHubError as error:
                 errors.append(error)
+                # Stored at once: a later request may stop the whole sync.
+                self._store.mark_doubt(repo.id, DoubtReason.FAILED)
                 continue
             scanned += 1
         if not errors:
@@ -191,13 +237,22 @@ class CommitSync:
             )
         return scanned, new, errors
 
-    def _scan_branch(self, repo: Repository, branch: Branch) -> int:
+    def _scan_branch(self, repo: Repository, branch: Branch, *, failed_before: bool) -> int:
         """Read the player's commits on one branch since the egg, as author and as committer.
 
         Both lists are read to the end: a merge can place older commits after stored ones.
         Nothing is stored until both are read. If an item was skipped, the new head is not
         stored, so the branch is read again when its repository is next scanned.
+
+        A skipped item puts the repository in doubt at once, unless a branch of it already
+        failed in this read: a failure says more.
         """
+
+        def on_skipped() -> None:
+            self._skipped_items += 1
+            if not failed_before:
+                self._store.mark_doubt(repo.id, DoubtReason.SKIPPED)
+
         found: dict[str, RawCommit] = {}
         skipped_before = self._skipped_items
         for role in ROLES:
@@ -207,7 +262,7 @@ class CommitSync:
                 role=role,
                 login=self._login,
                 since=self._birth,
-                on_skipped=self._count_skipped,
+                on_skipped=on_skipped,
             ):
                 found.setdefault(commit.sha, commit)
 

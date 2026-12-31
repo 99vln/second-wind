@@ -4,6 +4,8 @@ What GitHub answers is checked before it is used (ADR-0005): an unusable respons
 ``InvalidResponse``, and a commit with an unusable shape is skipped, unless its whole list is
 unusable, which is an ``InvalidResponse`` too.
 
+Every response's ``Date`` header is compared with the PC's clock (ADR-0006).
+
 The token is sent only in the ``Authorization`` header. It is never logged, put in a URL or
 included in an exception message.
 """
@@ -13,12 +15,14 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import MAXYEAR, MINYEAR, UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal
 
 import httpx
 
 from second_wind.core.clock import Clock
 from second_wind.core.commits import RawCommit
+from second_wind.core.sync_state import ClockStatus
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +31,8 @@ API_VERSION = "2022-11-28"
 PAGE_SIZE = 100
 MAX_PAGES = 100
 TIMEOUT_SECONDS = 30.0
+CLOCK_TOLERANCE = timedelta(minutes=10)
+"""How far the PC's clock may be from GitHub's. A technical tolerance, not a game number."""
 _LOGIN = re.compile(r"[A-Za-z0-9_-]{1,39}")
 """A GitHub login. Checked before it is shown, so no control characters reach the terminal."""
 _FULL_NAME = re.compile(r"[^/?#\s]+/[^/?#\s]+")
@@ -106,6 +112,23 @@ def parse_token_expiration(value: str) -> datetime | None:
             parsed = parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC)
     return None
+
+
+def parse_server_time(date_header: str | None) -> datetime | None:
+    """GitHub's time from a ``Date`` header, in UTC, or None if it cannot be read."""
+    try:
+        server = parsedate_to_datetime(date_header or "")
+        return None if server.tzinfo is None else server.astimezone(UTC)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def check_clock(date_header: str | None, now: datetime) -> ClockStatus:
+    """Compare the PC's time with the ``Date`` header of a response that has just arrived."""
+    server = parse_server_time(date_header)
+    if server is None:
+        return ClockStatus.UNCHECKED
+    return ClockStatus.RIGHT if abs(now - server) <= CLOCK_TOLERANCE else ClockStatus.WRONG
 
 
 def _object(value: object) -> dict[str, Any]:
@@ -212,6 +235,22 @@ class GitHubClient:
         self._clock = clock
         self.token_expires_at: datetime | None = None
         """When the token expires, from the last response that said so."""
+        self._clock_checks: set[ClockStatus] = set()
+
+    @property
+    def clock_status(self) -> ClockStatus:
+        """The worst answer of the responses since ``reset_clock_check``."""
+        if ClockStatus.WRONG in self._clock_checks:
+            return ClockStatus.WRONG
+        if self._clock_checks == {ClockStatus.RIGHT}:
+            return ClockStatus.RIGHT
+        return ClockStatus.UNCHECKED
+
+    def reset_clock_check(self) -> None:
+        self._clock_checks.clear()
+
+    def _now(self) -> datetime:
+        return self._clock.now() if self._clock else datetime.now(UTC)
 
     def close(self) -> None:
         self._http.close()
@@ -238,6 +277,7 @@ class GitHubClient:
             raise InvalidResponse(200, path, "the body cannot be decoded") from None
         except httpx.InvalidURL:
             raise InvalidResponse(200, path, "not a usable address") from None
+        self._clock_checks.add(check_clock(response.headers.get("date"), self._now()))
 
         expiration = response.headers.get("github-authentication-token-expiration")
         if expiration:
@@ -266,14 +306,19 @@ class GitHubClient:
     def _reset_at(self, response: httpx.Response) -> datetime | None:
         retry_after = response.headers.get("retry-after")
         if retry_after and retry_after.isdigit():
-            now = self._clock.now() if self._clock else datetime.now(UTC)
-            return now + timedelta(seconds=int(retry_after))
+            return self._now() + timedelta(seconds=int(retry_after))
         reset = response.headers.get("x-ratelimit-reset")
         if reset and reset.isdigit():
             return datetime.fromtimestamp(int(reset), UTC)
         return None
 
-    def _pages(self, path: str, params: dict[str, str | int]) -> Iterator[list[Any]]:
+    def _pages(
+        self,
+        path: str,
+        params: dict[str, str | int],
+        *,
+        on_first_response: Callable[[httpx.Response], None] = lambda _: None,
+    ) -> Iterator[list[Any]]:
         """Yield each page of a list endpoint, following ``Link: rel="next"``.
 
         Pages are fetched lazily: a caller that stops iterating sends no more requests. A link
@@ -282,6 +327,7 @@ class GitHubClient:
         # Decided from the first path: GitHub's next-page links use another form of it.
         of_repository = path.startswith("/repos/")
         response = self._get(path, {**params, "per_page": PAGE_SIZE}, of_repository=of_repository)
+        on_first_response(response)
         for number in range(1, MAX_PAGES + 1):
             try:
                 page = response.json()
@@ -321,10 +367,20 @@ class GitHubClient:
             raise GitHubError(200, "/user")
         return login
 
-    def list_repositories(self) -> Iterator[Repository]:
-        """Every repository the token can read, most recently pushed first."""
+    def list_repositories(
+        self, *, on_server_time: Callable[[datetime | None], None] = lambda _: None
+    ) -> Iterator[Repository]:
+        """Every repository the token can read, most recently pushed first.
+
+        ``on_server_time`` gets the time of the first response, before any repository.
+        """
         path = "/user/repos"
-        for page in self._pages(path, {"sort": "pushed", "direction": "desc"}):
+        pages = self._pages(
+            path,
+            {"sort": "pushed", "direction": "desc"},
+            on_first_response=lambda r: on_server_time(parse_server_time(r.headers.get("date"))),
+        )
+        for page in pages:
             for item in page:
                 try:
                     repo = _repository_from_json(item)
