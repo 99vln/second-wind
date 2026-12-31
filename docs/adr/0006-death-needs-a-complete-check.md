@@ -99,10 +99,10 @@ No game number changes, so `RULE_VERSION` stays at 1.
 - The database has to keep the repositories in doubt, with their names, across restarts. Its
   table keeps every repository GitHub has ever listed, not only those in doubt, to notice the
   ones that disappear.
+  `last_success_at` alone no longer allows a death to be recorded.
 - While a death is pending and the PC's clock is ahead, the full pass repeats at every sync until
   GitHub's time is past the death. The same happens while the first response has no readable
   `Date`.
-  `last_success_at` alone no longer allows a death to be recorded.
 - A repository the player deleted is in doubt too, because the app cannot tell deletion from lost
   access. The app asks about it at each death.
 - The first egg needs one answer from GitHub. The app needs GitHub for the token anyway, so this
