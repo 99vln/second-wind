@@ -55,6 +55,15 @@ def _same_login(a: str | None, b: str) -> bool:
     return a is not None and a.casefold() == b.casefold()
 
 
+def _outcome(commit: RawCommit, reason: Reason, tz: ZoneInfo) -> Outcome:
+    return Outcome(
+        sha=commit.sha,
+        counts=reason is Reason.COUNTS,
+        reason=reason,
+        local_day=commit.author_date.astimezone(tz).date(),
+    )
+
+
 def interpret(
     commit: RawCommit,
     *,
@@ -70,22 +79,21 @@ def interpret(
     - A merge commit made by GitHub's web interface does not count.
     - A commit made before the dragon's birth, or dated in the future, does not count.
     """
-    local_day = commit.author_date.astimezone(tz).date()
-
-    def outcome(reason: Reason) -> Outcome:
-        return Outcome(
-            sha=commit.sha,
-            counts=reason is Reason.COUNTS,
-            reason=reason,
-            local_day=local_day,
-        )
-
     if commit.author_is_bot and not _same_login(commit.committer_login, player_login):
-        return outcome(Reason.BOT)
+        return _outcome(commit, Reason.BOT, tz)
+    return interpret_due(commit, birth=birth, now=now, tz=tz)
+
+
+def interpret_due(commit: RawCommit, *, birth: datetime, now: datetime, tz: ZoneInfo) -> Outcome:
+    """Judge again a commit stored as dated in the future (ADR-0008).
+
+    It passed the bot check when it was stored, with the login of that time, so that check is not
+    made again: the player may have renamed their account since.
+    """
     if commit.parent_count > 1 and _same_login(commit.committer_login, WEB_FLOW_LOGIN):
-        return outcome(Reason.WEB_MERGE)
+        return _outcome(commit, Reason.WEB_MERGE, tz)
     if commit.author_date < birth:
-        return outcome(Reason.BEFORE_BIRTH)
+        return _outcome(commit, Reason.BEFORE_BIRTH, tz)
     if commit.author_date > now:
-        return outcome(Reason.FUTURE)
-    return outcome(Reason.COUNTS)
+        return _outcome(commit, Reason.FUTURE, tz)
+    return _outcome(commit, Reason.COUNTS, tz)

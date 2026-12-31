@@ -1,4 +1,4 @@
-"""One sync: finds and stores the player's new commits (ADR-0002, ADR-0005, ADR-0006)."""
+"""One sync: finds and stores the player's new commits (ADR-0002, ADR-0005, ADR-0006, ADR-0008)."""
 
 import logging
 from collections.abc import Collection, Iterable
@@ -8,7 +8,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from second_wind.core.clock import Clock
-from second_wind.core.commits import Outcome, RawCommit, interpret
+from second_wind.core.commits import Outcome, RawCommit, interpret, interpret_due
 from second_wind.core.sync_state import (
     ClockStatus,
     DoubtReason,
@@ -25,6 +25,8 @@ ROLES = ("author", "committer")
 
 class CommitStore(Protocol):
     """What the sync needs from storage. ``second_wind.storage.store.CommitStore`` provides it."""
+
+    def use_login(self, login: str) -> bool: ...
 
     def cursor(self) -> SyncCursor: ...
 
@@ -81,10 +83,12 @@ class SyncReport:
     failed_repositories: tuple[str, ...] = field(default_factory=tuple)
     token_expires_at: datetime | None = None
     clock_status: ClockStatus = ClockStatus.UNCHECKED
+    login_changed: bool = False
+    """The account was renamed, or the token replaced, while this sync was reading."""
 
     @property
     def succeeded(self) -> bool:
-        return not self.failed_repositories
+        return not self.failed_repositories and not self.login_changed
 
 
 def is_full_scan_due(cursor: SyncCursor, now: datetime, tz: ZoneInfo) -> bool:
@@ -120,14 +124,12 @@ class CommitSync:
         client: GitHubClient,
         store: CommitStore,
         clock: Clock,
-        player_login: str,
         birth: datetime,
         tz: ZoneInfo,
     ) -> None:
         self._client = client
         self._store = store
         self._clock = clock
-        self._login = player_login
         self._birth = birth
         self._tz = tz
         self._skipped_items = 0
@@ -140,12 +142,20 @@ class CommitSync:
         the others; that repository is marked failed and tried again at the next sync. Only a
         sync with no errors moves the last successful sync time.
 
+        The login is asked first, and again at the end of a full pass or of a sync that tried to
+        read a repository, before either time is stored. A new login forgets what was read
+        (ADR-0008).
+
         ``pending_death`` is when the dragon died, if that death is not recorded yet. It makes a
         full pass due and has the repositories in doubt read (ADR-0006).
         """
         started_at = self._clock.now()
         self._skipped_items = 0
         self._client.reset_clock_check()
+        # From the database alone, so it happens even when GitHub cannot be reached.
+        self._judge_due_commits(started_at)
+        login = self._client.current_user()
+        self._store.use_login(login)
         cursor = self._store.cursor()
         full_scan = is_full_scan_due(cursor, started_at, self._tz) or is_death_check_due(
             cursor, pending_death
@@ -153,11 +163,10 @@ class CommitSync:
         doubtful: set[int] = set()
         if pending_death is not None:
             doubtful = {doubt.repo_id for doubt in self._store.doubts()}
-        # From the database alone, so it happens even when GitHub cannot be reached.
-        self._judge_due_commits(started_at)
 
         repos_scanned = branches_scanned = new_commits = 0
         failed: list[str] = []
+        tried_to_read = False
         listed: set[int] = set()
         list_times: list[datetime | None] = []
         for repo in self._client.list_repositories(on_server_time=list_times.append):
@@ -166,9 +175,10 @@ class CommitSync:
             progress = self._store.progress(repo.id)
             if repo.id not in doubtful and not needs_scan(repo, progress, full_scan=full_scan):
                 continue
+            tried_to_read = True
             skipped_before = self._skipped_items
             try:
-                branches, commits, errors = self._scan_repository(repo)
+                branches, commits, errors = self._scan_repository(repo, login)
             except GitHubError as error:  # The branch list itself failed.
                 branches, commits, errors = 0, 0, [error]
                 self._store.mark_doubt(repo.id, DoubtReason.FAILED)
@@ -186,10 +196,15 @@ class CommitSync:
 
         # Only reached when the whole list was read.
         self._store.mark_unlisted(listed)
-        if full_scan:
-            self._store.mark_full_scan(started_at, github_at=list_times[0])
-        if not failed:
-            self._store.mark_success(started_at)
+        # What was read under a login that changed proves nothing, and may have ended a doubt.
+        login_changed = (full_scan or tried_to_read) and self._store.use_login(
+            self._client.current_user()
+        )
+        if not login_changed:
+            if full_scan:
+                self._store.mark_full_scan(started_at, github_at=list_times[0])
+            if not failed:
+                self._store.mark_success(started_at)
         return SyncReport(
             started_at=started_at,
             full_scan=full_scan,
@@ -200,17 +215,17 @@ class CommitSync:
             failed_repositories=tuple(failed),
             token_expires_at=self._client.token_expires_at,
             clock_status=self._client.clock_status,
+            login_changed=login_changed,
         )
-
-    def _judge(self, commit: RawCommit, now: datetime) -> Outcome:
-        return interpret(commit, player_login=self._login, birth=self._birth, now=now, tz=self._tz)
 
     def _judge_due_commits(self, now: datetime) -> None:
         """Judge again the commits that were in the future and no longer are."""
         due = self._store.due_future_commits(now)
-        self._store.judge_future_commits([self._judge(commit, now) for commit in due])
+        self._store.judge_future_commits(
+            [interpret_due(commit, birth=self._birth, now=now, tz=self._tz) for commit in due]
+        )
 
-    def _scan_repository(self, repo: Repository) -> tuple[int, int, list[GitHubError]]:
+    def _scan_repository(self, repo: Repository, login: str) -> tuple[int, int, list[GitHubError]]:
         """Scan every new or moved branch, going on past the ones that fail.
 
         Returns (branches scanned, new commits, errors). The repository's progress is saved
@@ -224,7 +239,7 @@ class CommitSync:
             if known_heads.get(branch.name) == branch.head_sha:
                 continue
             try:
-                new += self._scan_branch(repo, branch, failed_before=bool(errors))
+                new += self._scan_branch(repo, branch, login, failed_before=bool(errors))
             except GitHubError as error:
                 errors.append(error)
                 # Stored at once: a later request may stop the whole sync.
@@ -237,7 +252,9 @@ class CommitSync:
             )
         return scanned, new, errors
 
-    def _scan_branch(self, repo: Repository, branch: Branch, *, failed_before: bool) -> int:
+    def _scan_branch(
+        self, repo: Repository, branch: Branch, login: str, *, failed_before: bool
+    ) -> int:
         """Read the player's commits on one branch since the egg, as author and as committer.
 
         Both lists are read to the end: a merge can place older commits after stored ones.
@@ -260,7 +277,7 @@ class CommitSync:
                 repo,
                 branch,
                 role=role,
-                login=self._login,
+                login=login,
                 since=self._birth,
                 on_skipped=on_skipped,
             ):
@@ -271,6 +288,12 @@ class CommitSync:
             repo_id=repo.id,
             branch=branch.name,
             head_sha=branch.head_sha if self._skipped_items == skipped_before else None,
-            commits=[(commit, self._judge(commit, now)) for commit in found.values()],
+            commits=[
+                (
+                    commit,
+                    interpret(commit, player_login=login, birth=self._birth, now=now, tz=self._tz),
+                )
+                for commit in found.values()
+            ],
             seen_at=now,
         )

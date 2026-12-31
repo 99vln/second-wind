@@ -61,14 +61,14 @@ def test_committer_only_commits_older_than_a_shared_commit_are_found(world: Worl
     assert world.counted() == {"both", "ai"}
 
 
-def test_a_quiet_sync_is_one_request(world: World) -> None:
+def test_a_quiet_sync_asks_only_for_the_login_and_the_list(world: World) -> None:
     world.github.add(FakeRepo(1, "player/a", at(17), {"main": [FakeCommit("a1", at(17))]}))
     world.github.add(FakeRepo(2, "player/b", OLD_PUSH, {"main": [FakeCommit("b1", at(4))]}))
     world.run()
     world.clock.advance(timedelta(minutes=10))
     report = world.run()
     assert not report.full_scan
-    assert world.github.paths() == ["/user/repos"]
+    assert world.github.paths() == ["/user", "/user/repos"]
 
 
 def test_after_a_push_only_moved_branches_are_read_and_to_the_last_page(
@@ -267,7 +267,7 @@ def test_a_renamed_repository_is_not_scanned_again_as_new(world: World) -> None:
     repo.full_name = "player/new-name"
     world.clock.advance(timedelta(minutes=10))
     world.run()
-    assert world.github.paths() == ["/user/repos"]
+    assert world.github.paths() == ["/user", "/user/repos"]
 
 
 def test_report_carries_the_token_expiry(world: World) -> None:

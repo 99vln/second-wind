@@ -68,7 +68,8 @@ class FakeGitHub:
         self.token = TOKEN
         """The token every request must carry."""
         self.login = "player"
-        """The account that owns the token, answered by ``GET /user``."""
+        """The account that owns the token, answered by ``GET /user``. A commit list asked for any
+        other login is empty, with no error, as on GitHub. Change it with ``rename``."""
         self.on_request: Callable[[httpx.Request], None] | None = None
         """Called before each request is answered, to change GitHub in the middle of a sync."""
         self.time: Callable[[], datetime] | None = None
@@ -77,6 +78,18 @@ class FakeGitHub:
     def add(self, repo: FakeRepo) -> FakeRepo:
         self.repos.append(repo)
         return repo
+
+    def rename(self, login: str) -> None:
+        """The player renames their account: their commits list under, and carry, the new login."""
+        old = self.login.casefold()
+        for repo in self.repos:
+            for commits in repo.branches.values():
+                for commit in commits:
+                    if commit.author and commit.author.casefold() == old:
+                        commit.author = login
+                    if commit.committer and commit.committer.casefold() == old:
+                        commit.committer = login
+        self.login = login
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -121,10 +134,13 @@ class FakeGitHub:
         if path.endswith("/commits"):
             commits = next(c for c in repo.branches.values() if c[0].sha == query["sha"])
             since = datetime.fromisoformat(query["since"].replace("Z", "+00:00"))
-            if "author" in query:
-                commits = [c for c in commits if c.author == query["author"]]
-            if "committer" in query:
-                commits = [c for c in commits if c.committer == query["committer"]]
+            for role in ("author", "committer"):
+                if role not in query:
+                    continue
+                wanted = query[role].casefold()
+                if wanted != self.login.casefold():  # No such account: empty, and no error.
+                    commits = []
+                commits = [c for c in commits if (getattr(c, role) or "").casefold() == wanted]
             items = [c.to_json() for c in commits if c.date >= since]
             return self._page(request, query, items)
         return httpx.Response(404, json={"message": "Not Found"})

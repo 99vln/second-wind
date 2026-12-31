@@ -7,6 +7,9 @@
 > time of the last successful sync (step 1), stopping a commit list at the first stored commit
 > (step 3), and relying on an unmoved last successful sync to cover the same ground again,
 > including for the daily full pass (step 5). The rest of this ADR still applies.
+>
+> Also superseded in part by [ADR-0008](0008-login-checked-at-every-sync.md): a sync
+> with nothing new costs two requests, not one, because the login is asked first.
 
 ## Context
 

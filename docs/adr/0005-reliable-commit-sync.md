@@ -7,6 +7,10 @@
   moving past a failed sync as the way to cover the same ground again, including for the daily
   full pass)
 
+> Superseded in part by [ADR-0008](0008-login-checked-at-every-sync.md): in decision 4,
+> the time of a full pass is stored only if the login at the end is the one from the start;
+> and a sync with nothing new is two requests, not one. The rest of this ADR still applies.
+
 ## Context
 
 A death is permanent and there is no backup, so a commit the sync misses can cost a dragon its

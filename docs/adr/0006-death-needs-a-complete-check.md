@@ -4,6 +4,11 @@
 - Date: 2026-12-29
 - Supersedes: ADR-0004 (in part: in rule 9, what must happen before a death is recorded)
 
+> Superseded in part by [ADR-0008](0008-login-checked-at-every-sync.md): in decision 2,
+> a full pass that reaches the end of the list stores GitHub's time only if the login at the
+> end is the one from the start, and a change of login deletes the earlier proof. The rest of
+> this ADR still applies.
+
 ## Context
 
 A death is permanent. It must come from a lack of commits, never from the app failing to see one.
