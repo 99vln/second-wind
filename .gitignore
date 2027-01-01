@@ -2,6 +2,7 @@
 CLAUDE.md
 .claude/
 private/
+SPEC.md
 
 # Secrets and local data
 .env

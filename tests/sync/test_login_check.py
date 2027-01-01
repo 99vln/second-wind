@@ -292,9 +292,9 @@ def renamed_during_a_full_pass(world: World) -> datetime:
     world.run()
     world.clock.advance(TEN_MINUTES)
     push(world, repo, "late")
-    world.clock.advance(TEN_MINUTES)
+    world.clock.advance(2 * TEN_MINUTES)
     rename_at(world, "/commits")
-    return world.clock.now() - ONE_SECOND
+    return world.clock.now() - TEN_MINUTES - ONE_SECOND
 
 
 def test_a_rename_during_a_full_pass_makes_the_sync_partial(world: World) -> None:
@@ -360,7 +360,7 @@ def one_repository_in_doubt_with_a_proof(world: World) -> datetime:
     world.github.time = world.clock.now
     world.github.add(skipped_repo(1, "player/doubt", at(17)))
     world.github.add(clean_repo(2, "player/ok", at(16)))
-    world.run()
+    run_pending(world, START - ONE_HOUR)  # The proof pass.
     assert doubts(world.store) == [(1, "player/doubt", "skipped")]
     assert world.store.cursor().last_full_scan_github_at == START
     world.github.repos[0].branches["main"][0].broken = False
@@ -448,7 +448,7 @@ def test_a_rename_is_noticed_at_the_end_when_the_only_read_failed(world: World) 
 def test_a_proof_made_before_a_rename_no_longer_counts(world: World) -> None:
     world.github.time = world.clock.now
     game(world)
-    world.run()
+    run_pending(world, START - ONE_HOUR)  # The proof pass.
     world.clock.advance(TEN_MINUTES)
     world.github.rename(RENAMED)
 
@@ -462,7 +462,8 @@ def test_a_change_of_login_deletes_the_proof_even_if_the_new_pass_has_no_date(
 ) -> None:
     world.github.headers = {"Date": http_date(START)}
     game(world)
-    world.run()
+    run_pending(world, START - ONE_HOUR)  # The proof pass.
+    assert world.store.cursor().last_full_scan_github_at == START
     world.clock.advance(TEN_MINUTES)
     world.github.rename(RENAMED)
     world.github.headers = {}
@@ -483,7 +484,7 @@ def test_the_proof_is_the_date_of_the_list_not_of_the_login(world: World) -> Non
 
     world.github.on_request = on_request
 
-    world.run()
+    run_pending(world, START - ONE_HOUR)
 
     assert world.github.paths()[0] == "/user"
     assert world.store.cursor().last_full_scan_github_at == listed
@@ -492,11 +493,11 @@ def test_the_proof_is_the_date_of_the_list_not_of_the_login(world: World) -> Non
 def test_a_dated_login_answer_is_not_proof_when_the_list_has_no_date(world: World) -> None:
     game(world)
     world.github.headers = {"Date": http_date(START)}
-    world.run()
+    run_pending(world, START - ONE_HOUR)  # The proof pass.
     world.clock.advance(ONE_DAY)
     date_only_after_the_first_response(world, None, world.clock.now())
 
-    report = world.run()
+    report = run_pending(world, START + ONE_HOUR)
 
     assert report.full_scan
     assert world.github.paths()[0] == "/user"

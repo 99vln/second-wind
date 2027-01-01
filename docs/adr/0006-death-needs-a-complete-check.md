@@ -8,6 +8,12 @@
 > a full pass that reaches the end of the list stores GitHub's time only if the login at the
 > end is the one from the start, and a change of login deletes the earlier proof. The rest of
 > this ADR still applies.
+>
+> Also superseded in part by [ADR-0009](0009-proof-of-a-death.md): in decision 2, only a proof
+> pass, which starts more than 10 minutes after the death by GitHub's time, proves the check; in
+> decision 3, a repository in doubt is read in full, deleted branches included, while a death is
+> pending, and its doubt ends only after the login is confirmed; and in the consequences, what a
+> pending death costs and when the full pass repeats.
 
 ## Context
 

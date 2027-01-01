@@ -63,11 +63,12 @@ new commits, and they count too. Keeping the dragon alive honestly is your choic
   same local day, all made at or after the moment it fell sick. Until then, each commit still
   stops the decline.
 - **Death is final:** the app records a death only after it has checked every repository again,
-  starting after the moment of death; until then the dragon shows its last confirmed state (or
-  lost contact while the app asks you), is not shown as dead, and no new egg appears. If a
-  commit made in time turns up, the dragon lives on. If none does and some repository could not
-  be checked, the app names it and you choose: fix the access and check again, or go on without
-  it, which records the death. Your answer covers only that death and the repositories it named.
+  starting more than 10 minutes after the moment of death by GitHub's clock. That check reads
+  every branch again, including those deleted since the last meal. Until then the dragon shows
+  its last confirmed state (or lost contact while the app asks you), is not shown as dead, and
+  no new egg appears. If a commit made in time turns up, the dragon lives on. If none does and
+  some repository could not be checked, the app names it and you choose: fix the access and check
+  again, or go on without it, which records the death. Your answer covers only that death and the repositories it named.
   From then on, no commit found later, no change of time zone and no change to the rules brings
   the dragon back. The next egg is laid at the moment of death, so commits made from that moment
   on hatch the next dragon.
@@ -80,8 +81,9 @@ new commits, and they count too. Keeping the dragon alive honestly is your choic
 - **Lost contact:** the app warns 7 days before the token expires. When contact returns, missed
   commits are counted on the days they were made. While a sync cannot finish (offline, a
   rejected or expired token, a rate limit, an unusable repository list), a pending death waits
-  and nothing is asked. A repository that cannot be checked (it fails, has a commit the app
-  cannot read, or is no longer listed) matters only when a death is pending.
+  and nothing is asked. A repository that cannot be checked (it fails, has a commit or a
+  deleted branch the app cannot read, or is no longer listed) matters only when a death is
+  pending.
 
 ## Food and coins
 

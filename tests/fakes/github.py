@@ -52,9 +52,35 @@ class FakeRepo:
     pushed_at: datetime | None
     branches: dict[str, list[FakeCommit]] = field(default_factory=dict)
     """Branch name -> commits, newest first. The head is the first commit."""
+    history: list = field(default_factory=list)
+    """Items of ``GET /activity?activity_type=branch_deletion``, newest first. A test may put
+    any value here, such as an item the app cannot read."""
+    deleted: dict[str, list[FakeCommit]] = field(default_factory=dict)
+    """Last SHA of a deleted branch -> its commits, still listed by that SHA."""
 
     def head(self, branch: str) -> str:
         return self.branches[branch][0].sha
+
+    def delete_branch(self, branch: str, at: datetime) -> None:
+        commits = self.branches.pop(branch)
+        self.deleted[commits[0].sha] = commits
+        item = deletion(branch, commits[0].sha, at)
+        older = (
+            i
+            for i, other in enumerate(self.history)
+            if isinstance(other, dict) and str(other.get("timestamp", "")) <= item["timestamp"]
+        )
+        self.history.insert(next(older, len(self.history)), item)
+
+
+def deletion(branch: str, before: str, at: datetime) -> dict:
+    return {
+        "before": before,
+        "after": "0" * 40,
+        "ref": f"refs/heads/{branch}",
+        "timestamp": iso(at),
+        "activity_type": "branch_deletion",
+    }
 
 
 class FakeGitHub:
@@ -83,7 +109,7 @@ class FakeGitHub:
         """The player renames their account: their commits list under, and carry, the new login."""
         old = self.login.casefold()
         for repo in self.repos:
-            for commits in repo.branches.values():
+            for commits in [*repo.branches.values(), *repo.deleted.values()]:
                 for commit in commits:
                     if commit.author and commit.author.casefold() == old:
                         commit.author = login
@@ -131,8 +157,16 @@ class FakeGitHub:
         if path.endswith("/branches"):
             items = [{"name": n, "commit": {"sha": c[0].sha}} for n, c in repo.branches.items()]
             return self._page(request, query, items)
+        if path.endswith("/activity"):
+            assert query.get("activity_type") == "branch_deletion"
+            return self._page(request, query, repo.history)
         if path.endswith("/commits"):
-            commits = next(c for c in repo.branches.values() if c[0].sha == query["sha"])
+            commits = next(
+                (c for c in repo.branches.values() if c[0].sha == query["sha"]),
+                repo.deleted.get(query["sha"]),
+            )
+            if commits is None:
+                return httpx.Response(404, json={"message": "Not Found"})
             since = datetime.fromisoformat(query["since"].replace("Z", "+00:00"))
             for role in ("author", "committer"):
                 if role not in query:
