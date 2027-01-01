@@ -99,7 +99,7 @@ def test_a_future_commit_counts_once_its_time_arrives_without_a_new_push(world: 
     world.clock.advance(TEN_MINUTES)
     world.run()
 
-    assert world.github.paths() == ["/user/repos"]
+    assert world.github.paths() == ["/user", "/user/repos"]
     soon = outcome_of(world, "soon")
     assert soon.counts
     assert soon.reason == Reason.COUNTS
@@ -202,7 +202,12 @@ def test_a_repository_that_always_fails_does_not_make_the_others_be_read_again(
     world.github.requests.clear()
     second = attempt_sync(world.sync, world.clock)
 
-    assert world.github.paths() == ["/user/repos", "/repos/player/bad/branches"]
+    assert world.github.paths() == [
+        "/user",
+        "/user/repos",
+        "/repos/player/bad/branches",
+        "/user",
+    ]
     assert second.status == SyncStatus.PARTIAL
     assert world.store.cursor().last_success_at is None
 
@@ -318,7 +323,7 @@ def test_a_branch_with_a_skipped_commit_is_not_read_again_ten_minutes_later(worl
 
     world.clock.advance(TEN_MINUTES)
     second = world.run()
-    assert world.github.paths() == ["/user/repos"]
+    assert world.github.paths() == ["/user", "/user/repos"]
     assert second.skipped_items == 0
 
 
@@ -576,7 +581,7 @@ def test_an_unusable_repository_entry_is_never_requested(world: World, entry: di
     with pytest.raises(GitHubError):
         world.run()
 
-    assert world.github.paths() == ["/user/repos"]
+    assert world.github.paths() == ["/user", "/user/repos"]
 
 
 def test_a_next_page_link_with_credentials_is_never_requested(world: World) -> None:

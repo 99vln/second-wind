@@ -108,7 +108,8 @@ class BranchHead(Base):
 
 
 class SyncState(Base):
-    """A single row: when the last successful sync and the last full pass happened."""
+    """A single row: when the last successful sync and the last full pass happened, and under
+    which login the repositories were read."""
 
     __tablename__ = "sync_state"
 
@@ -116,6 +117,8 @@ class SyncState(Base):
     last_success_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     last_full_scan_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     last_full_scan_github_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    player_login: Mapped[str | None] = mapped_column(String(39))
+    """Only to notice a change. GitHub is always asked with the login it has just answered."""
 
 
 class CurrentDragon(Base):

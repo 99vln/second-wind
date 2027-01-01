@@ -41,6 +41,25 @@ class CommitStore:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
+    def use_login(self, login: str) -> bool:
+        """Store the login the next reads are made with, and say whether it is new.
+
+        A new one forgets, in one transaction, everything marked as read: branch heads, the
+        progress of each repository and the last full pass (ADR-0008). Letter case is not a change.
+        """
+        with Session(self._engine) as session, session.begin():
+            state = session.get(SyncState, _STATE_ID) or SyncState(id=_STATE_ID)
+            stored = state.player_login
+            if stored is not None and stored.casefold() == login.casefold():
+                return False
+            session.execute(delete(BranchHead))
+            session.execute(delete(ScannedRepository))
+            state.last_full_scan_at = None
+            state.last_full_scan_github_at = None
+            state.player_login = login
+            session.add(state)
+        return True
+
     def cursor(self) -> SyncCursor:
         with Session(self._engine) as session:
             state = session.get(SyncState, _STATE_ID)

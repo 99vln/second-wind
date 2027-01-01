@@ -19,7 +19,8 @@ SYNC_INTERVAL = timedelta(minutes=10)
 class SyncStatus(StrEnum):
     OK = "ok"
     PARTIAL = "partial"
-    """Some repositories failed; they are tried again at the next sync."""
+    """Some repositories failed, or the login changed during the sync. What was not read is read
+    again at the next sync."""
     LOST_CONTACT = "lost_contact"
     """The token was rejected. The dragon shows its lost-contact look."""
     RATE_LIMITED = "rate_limited"

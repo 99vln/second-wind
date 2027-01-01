@@ -3,6 +3,11 @@
 - Status: Accepted
 - Date: 2026-12-19
 
+> Superseded in part by [ADR-0008](0008-login-checked-at-every-sync.md): in decision 4,
+> the login is asked at every sync, not once per app start, and it is now stored, only to
+> notice a change. Reads always use the login just asked for. The rest of this ADR still
+> applies.
+
 ## Context
 
 [ADR-0001](0001-local-first-desktop-app.md) keeps the player's GitHub token in Windows

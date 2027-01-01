@@ -31,7 +31,6 @@ class World:
             client=self.client,
             store=self.store,
             clock=self.clock,
-            player_login="player",
             birth=BIRTH,
             tz=TZ,
         )
