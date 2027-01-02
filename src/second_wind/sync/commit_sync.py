@@ -4,7 +4,7 @@ ADR-0009)."""
 import logging
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -16,16 +16,13 @@ from second_wind.core.sync_state import (
     RepositoryDoubt,
     RepositoryProgress,
     SyncCursor,
+    proves_death,
 )
 from second_wind.sync.github import Branch, GitHubClient, GitHubError, Repository
 
 log = logging.getLogger(__name__)
 
 ROLES = ("author", "committer")
-
-PROOF_DELAY = timedelta(minutes=10)
-"""How long after a death, by GitHub's time, the proof pass may start (ADR-0009). A technical
-tolerance, not a game number."""
 
 
 class CommitStore(Protocol):
@@ -112,14 +109,14 @@ def is_proof_pass_due(
 ) -> bool:
     """A pending death needs a pass that reads everything again (ADR-0009).
 
-    It may start, and it counts as proof, only more than ``PROOF_DELAY`` after the death. Both
-    times are told by GitHub, never by the PC's clock.
+    It may start, and it counts as proof, only when ``proves_death`` says so. Both times are told
+    by GitHub, never by the PC's clock.
     """
     if pending_death is None or github_now is None:
         return False
-    limit = pending_death + PROOF_DELAY
-    proof = cursor.last_full_scan_github_at
-    return github_now > limit and (proof is None or proof <= limit)
+    return proves_death(github_now, pending_death) and not proves_death(
+        cursor.last_full_scan_github_at, pending_death
+    )
 
 
 def needs_scan(repo: Repository, progress: RepositoryProgress | None, *, full_scan: bool) -> bool:
@@ -159,10 +156,10 @@ class CommitSync:
         read a repository, before either time is stored. A new login forgets what was read
         (ADR-0008).
 
-        ``pending_death`` is when the dragon died, if that death is not recorded yet. It has the
-        repositories in doubt read in full, deleted branches included, and later makes the proof
-        pass due, which reads every repository that way (ADR-0009). A doubt ends only after the
-        login is confirmed.
+        ``pending_death`` is when the dragon died, if that death is not recorded yet. Every
+        repository read then has its deleted branches read too. A repository in doubt is read in
+        full, stored heads included, and so is every repository once the proof pass is due
+        (ADR-0009). A doubt ends only after the login is confirmed.
         """
         started_at = self._clock.now()
         self._skipped_items = 0
@@ -191,15 +188,15 @@ class CommitSync:
             listed.add(repo.id)
             self._store.note_listed(repo.id, repo.full_name)
             progress = self._store.progress(repo.id)
-            read_all = proving or repo.id in doubtful
-            if not read_all and not needs_scan(repo, progress, full_scan=full_scan):
+            reread = proving or repo.id in doubtful
+            if not reread and not needs_scan(repo, progress, full_scan=full_scan):
                 continue
             tried_to_read = True
             read_clean.discard(repo.id)  # A repository can be listed twice.
             skipped_before = self._skipped_items
             try:
                 branches, commits, errors = self._scan_repository(
-                    repo, login, deleted_since=last_meal if read_all else None
+                    repo, login, reread=reread, deleted_since=last_meal
                 )
             except GitHubError as error:  # The branch list itself failed.
                 branches, commits, errors = 0, 0, [error]
@@ -254,18 +251,18 @@ class CommitSync:
         return max([self._birth, *(meal for meal in self._store.meals() if meal < death)])
 
     def _scan_repository(
-        self, repo: Repository, login: str, *, deleted_since: datetime | None
+        self, repo: Repository, login: str, *, reread: bool, deleted_since: datetime | None
     ) -> tuple[int, int, list[GitHubError]]:
         """Scan every new or moved branch, going on past the ones that fail.
 
-        With ``deleted_since``, every branch is read, moved or not, and then the ones deleted
-        since that time (ADR-0009).
+        With ``reread``, every branch is read, moved or not. With ``deleted_since``, the branches
+        deleted since that time are read too (ADR-0009).
 
         Returns (branches scanned, new commits, errors). The repository's progress is saved
         only when there are no errors.
         """
         branches = self._client.list_branches(repo)
-        known_heads = {} if deleted_since is not None else self._store.branch_heads(repo.id)
+        known_heads = {} if reread else self._store.branch_heads(repo.id)
         scanned = new = 0
         errors: list[GitHubError] = []
         for branch in branches:

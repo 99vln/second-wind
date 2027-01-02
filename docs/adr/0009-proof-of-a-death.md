@@ -45,9 +45,13 @@ No game number changes, so `RULE_VERSION` stays at 1.
    stored time is still the `Date` of the first page of the repository list, with the login rules
    of [ADR-0008](0008-login-checked-at-every-sync.md). The proof holds while it is more than 10
    minutes past the death: if a commit found later moves the death, it may have to be made again.
-4. **Deleted branches.** After a repository's branches, the sync asks for its branch deletions
-   (`activity_type=branch_deletion`), newest first, and lists the player's commits from each
-   deleted branch's last commit, with the same two lists and rules as any branch.
+4. **Deleted branches.** While a death is pending, every repository that is read, for any reason,
+   also has its deleted branches read: in the proof pass, in doubt, new, with a new `pushed_at`,
+   or in the daily full pass. Otherwise a commit pushed after the proof, squash merged and its
+   branch deleted before the next sync, would be lost with no doubt left. A repository that does
+   not need reading costs no request. After a repository's branches, the sync asks for its branch
+   deletions (`activity_type=branch_deletion`), newest first, and lists the player's commits from
+   each deleted branch's last commit, with the same two lists and rules as any branch.
    - Only deletions since the last meal are read. The last meal is the last counted commit made
      before the pending death, not the latest in the database.
    - The history may stop being read at a whole page of older deletions. More than 100 pages is an
@@ -59,7 +63,8 @@ No game number changes, so `RULE_VERSION` stays at 1.
      item of the history that cannot be understood.
 5. **A repository in doubt is read as completely as in the proof pass** at every sync while a
    death is pending: all its branches and its deleted ones. Without this, a read that skips what
-   failed would look clean and end the doubt.
+   failed would look clean and end the doubt. Stored heads are read again only here and in the
+   proof pass.
 6. **Doubts end only after the login is confirmed.** A repository read with nothing skipped
    leaves doubt only after the login asked at the end of the sync is the one from the start. A
    sync that stops or notices a rename before that keeps every doubt.
@@ -84,8 +89,10 @@ from the same commit lists as for every other branch.
   fixes an incomplete read. Rejected.
 - **Let the daily pass count as proof when it is late enough.** It skips stored heads and does not
   read deleted branches. Rejected.
-- **Read deleted branches at every sync.** One more request per repository read, for a case that
-  only matters when a death is pending. Rejected.
+- **Read deleted branches at every sync, death pending or not.** One more request per repository
+  read, for a case that only matters when a death is pending. Rejected.
+- **Read them only in the proof pass and for repositories in doubt.** A push made after the proof
+  would be read without them. Rejected.
 
 ## Consequences
 
@@ -93,6 +100,9 @@ from the same commit lists as for every other branch.
   lists per existing or deleted branch. With a valid proof it is not repeated. The request limit
   per sync, still to be decided, has to allow for this pass.
 - While a death is pending, each repository in doubt costs that much at every sync.
+- While a death is pending, every other repository read also costs its history and two commit
+  lists per branch deleted since the last meal, at each read. The daily full pass gains this, and
+  still skips stored heads.
 - While a death is pending, the full pass no longer repeats because the PC's clock is ahead. It
   does repeat at every sync while the first page of the repository list has no readable `Date`,
   although `GET /user` has one.
@@ -106,6 +116,8 @@ from the same commit lists as for every other branch.
 - A deletion dated before the last meal is not read. A commit whose author date runs ahead of the
   real time could be missed this way.
 - How long a deletion takes to appear in the history, and how long GitHub keeps it, are unknown.
+- With more than 100 branches, deleting one while the branch list is being read may move a live
+  branch to a page already read. It would be in neither the list nor the history. Not tested.
 - A branch deleted without a pull request was not tried on purpose, and neither were empty or
   archived repositories.
 - That a rebase merge keeps the author date was not checked.

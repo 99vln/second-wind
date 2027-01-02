@@ -720,3 +720,144 @@ def test_without_a_pending_death_a_repository_in_doubt_is_read_as_before(world: 
 
     assert world.github.paths() == [*QUIET, BRANCHES, COMMITS, COMMITS, "/user"]
     assert shas_listed(world) == ["b1", "b1"]
+
+
+# --- After the proof, while the death is still pending ---------------------------------------
+
+FIVE_MINUTES = timedelta(minutes=5)
+PUSHED_AFTER_THE_PROOF = AFTER_THE_WAIT + FIVE_MINUTES
+NEXT_SYNC = AFTER_THE_WAIT + TEN_MINUTES
+NEW_ACTIVITY = "/repos/player/new/activity"
+
+KINDS = [
+    pytest.param("known", "player/game", 1, id="known-repository"),
+    pytest.param("new", "player/new", 2, id="repository-first-seen-after-the-proof"),
+]
+
+
+def proved(world: World) -> FakeRepo:
+    """``player/game``, read at ``START`` and again by a proof pass that is valid for ``DEATH``."""
+    repo = played(world)
+    run_at(world, AFTER_THE_WAIT)
+    assert AFTER_THE_WAIT > DEATH + TEN_MINUTES
+    assert world.store.cursor().last_full_scan_github_at == AFTER_THE_WAIT
+    return repo
+
+
+def squash_merged_after_the_proof(world: World, game: FakeRepo, kind: str) -> None:
+    """A commit made before ``DEATH`` is pushed after the proof, squash merged into a commit dated
+    after the death, and its branch is deleted before the next sync."""
+    world.clock.current = PUSHED_AFTER_THE_PROOF
+    merged_at = world.clock.now()
+    squash = FakeCommit("squash", merged_at)
+    if kind == "known":
+        repo = game
+        repo.branches["main"].insert(0, squash)
+    else:
+        repo = world.github.add(FakeRepo(2, "player/new", merged_at, {"main": [squash]}))
+    unread_branch_then_deleted(repo, deleted=merged_at)
+    repo.pushed_at = merged_at
+
+
+@pytest.mark.parametrize(("kind", "name", "repo_id"), KINDS)
+def test_a_commit_squash_merged_and_deleted_after_the_proof_is_counted(
+    world: World, kind: str, name: str, repo_id: int
+) -> None:
+    squash_merged_after_the_proof(world, proved(world), kind)
+
+    run_at(world, NEXT_SYNC)
+
+    assert world.store.cursor().last_full_scan_github_at == AFTER_THE_WAIT  # Not proved again.
+    assert "squash" in shas_listed(world)
+    assert "work" in world.counted()
+
+
+@pytest.mark.parametrize(("kind", "name", "repo_id"), KINDS)
+def test_a_history_unreadable_after_the_proof_puts_the_repository_in_doubt(
+    world: World, kind: str, name: str, repo_id: int
+) -> None:
+    squash_merged_after_the_proof(world, proved(world), kind)
+    world.github.failures[f"/repos/{name}/activity"] = not_found()
+
+    report = run_at(world, NEXT_SYNC)
+
+    assert world.store.cursor().last_full_scan_github_at == AFTER_THE_WAIT
+    assert report.failed_repositories == (name,)
+    assert doubts(world.store) == [(repo_id, name, "failed")]
+
+
+@pytest.mark.parametrize(("kind", "name", "repo_id"), KINDS)
+def test_a_deleted_commit_unlistable_after_the_proof_puts_the_repository_in_doubt(
+    world: World, kind: str, name: str, repo_id: int
+) -> None:
+    squash_merged_after_the_proof(world, proved(world), kind)
+    answer_when(world, lambda r: r.url.params.get("sha") == "work", not_found)
+
+    report = run_at(world, NEXT_SYNC)
+
+    assert world.store.cursor().last_full_scan_github_at == AFTER_THE_WAIT
+    assert report.failed_repositories == (name,)
+    assert doubts(world.store) == [(repo_id, name, "failed")]
+
+
+def test_a_changed_repository_has_its_deleted_branches_read_before_the_proof(
+    world: World,
+) -> None:
+    repo = played(world)
+    unread_branch_then_deleted(repo, deleted=START + TEN_MINUTES)
+
+    run_at(world, DEATH + FIVE_MINUTES)
+
+    assert world.store.cursor().last_full_scan_github_at is None
+    assert "work" in world.counted()
+
+
+def test_a_changed_repository_after_the_proof_does_not_reread_a_stored_head(
+    world: World,
+) -> None:
+    repo = proved(world)
+    push_branch(repo, "feature", "n1", PUSHED_AFTER_THE_PROOF)
+
+    run_at(world, NEXT_SYNC)
+
+    assert shas_listed(world) == ["n1", "n1"]
+
+
+def test_a_daily_pass_after_the_proof_adds_only_the_history_to_its_requests(
+    world: World,
+) -> None:
+    proved(world)
+
+    report = run_at(world, START + ONE_DAY)
+
+    assert report.full_scan
+    assert world.store.cursor().last_full_scan_github_at == AFTER_THE_WAIT
+    assert world.github.paths() == [*QUIET, BRANCHES, ACTIVITY, "/user"]
+
+
+def test_an_unchanged_repository_with_a_deletion_costs_no_request_after_the_proof(
+    world: World,
+) -> None:
+    repo = proved(world)
+    world.clock.current = PUSHED_AFTER_THE_PROOF
+    push_branch(repo, "feature", "work", START + TEN_MINUTES)
+    repo.delete_branch("feature", world.clock.now())
+    repo.pushed_at = OLD_PUSH
+
+    run_at(world, NEXT_SYNC)
+
+    assert world.github.paths() == QUIET
+
+
+@pytest.mark.parametrize(("kind", "name", "repo_id"), KINDS)
+def test_without_a_pending_death_a_changed_or_new_repository_never_has_its_history_asked(
+    world: World, kind: str, name: str, repo_id: int
+) -> None:
+    game = played(world)
+    squash_merged_after_the_proof(world, game, kind)
+    world.github.requests.clear()
+
+    world.sync.run_once()
+
+    assert "squash" in shas_listed(world)
+    assert activity_requests(world) == []

@@ -1,8 +1,17 @@
 """What the commit sync knows. Plain data, shared by the sync and storage layers."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
+
+PROOF_DELAY = timedelta(minutes=10)
+"""How long after a death, by GitHub's time, the proof pass may start (ADR-0009). A technical
+tolerance, not a game number."""
+
+
+def proves_death(github_time: datetime | None, death: datetime) -> bool:
+    """Whether a proof pass dated ``github_time`` by GitHub counts for a death at ``death``."""
+    return github_time is not None and github_time > death + PROOF_DELAY
 
 
 @dataclass(frozen=True)
@@ -12,8 +21,8 @@ class SyncCursor:
     last_full_scan_at: datetime | None
     """When the last full pass (every repository, whatever its ``pushed_at``) started."""
     last_full_scan_github_at: datetime | None = None
-    """GitHub's time at the start of the last full pass that has one. The only proof that a pass
-    started after a death: the PC's clock may be wrong (ADR-0006)."""
+    """GitHub's time at the start of the last proof pass (ADR-0009). No other pass stores it. The
+    only proof for a death, and only if ``proves_death`` says so."""
 
 
 @dataclass(frozen=True)
