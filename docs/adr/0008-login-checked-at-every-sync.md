@@ -11,6 +11,11 @@
 > Superseded in part by [ADR-0009](0009-proof-of-a-death.md): a doubt is no longer cleared
 > before the login is confirmed, so a rename noticed at the end of a sync keeps every doubt. The
 > rest of this ADR still applies.
+>
+> Also superseded in part by [ADR-0010](0010-resumable-proof.md): a new login also deletes the
+> proof time and the wait of each repository (decision 3); the sync that finishes a proof always
+> asks the login at the end (decision 4); and the time that proves a pass is the oldest proof time
+> of the repositories, which may come from earlier syncs (decision 5).
 
 ## Context
 

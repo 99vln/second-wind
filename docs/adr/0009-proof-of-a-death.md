@@ -9,6 +9,12 @@
   described here), ADR-0008 (in part: that a doubt cleared before a rename was noticed is not
   restored)
 
+> Superseded in part by [ADR-0010](0010-resumable-proof.md): the proof pass may take more than
+> one sync and does not read again what it already proved (decision 2); the stored time is the
+> oldest of those reads (decision 3); a repository in doubt waits between attempts instead of
+> being read at every sync (decision 5); a doubt may end at a later sync than the clean read
+> (decision 6); and the costs in the consequences change. The rest of this ADR still applies.
+
 ## Context
 
 [ADR-0006](0006-death-needs-a-complete-check.md) records a death only after a full pass that

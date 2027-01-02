@@ -672,15 +672,16 @@ def test_a_full_pass_interrupted_in_the_repository_list_does_not_count(tmp_path:
 # --- A pending death: repositories in doubt ------------------------------------------------
 
 
-def test_a_pending_death_reads_repositories_in_doubt_at_every_sync(world: World) -> None:
+def test_a_pending_death_reads_repositories_in_doubt_once_an_hour(world: World) -> None:
     world.github.time = world.clock.now
     world.github.add(skipped_repo(1, "player/doubt", at(17)))
     world.github.add(clean_repo(2, "player/ok", at(16)))
     death = START - ONE_HOUR
     run_pending(world, death)  # The proof pass.
 
-    for _ in range(2):
-        world.clock.advance(TEN_MINUTES)
+    # The first retry comes at the next sync, the following one an hour after it (ADR-0010).
+    for wait in (TEN_MINUTES, ONE_HOUR):
+        world.clock.advance(wait)
         report = run_pending(world, death)
 
         assert not report.full_scan

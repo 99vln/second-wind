@@ -14,6 +14,9 @@
 > decision 3, a repository in doubt is read in full, deleted branches included, while a death is
 > pending, and its doubt ends only after the login is confirmed; and in the consequences, what a
 > pending death costs and when the full pass repeats.
+>
+> Also superseded in part by [ADR-0010](0010-resumable-proof.md): in decision 3, a repository in
+> doubt is no longer read at every sync while a death is pending. It waits between attempts.
 
 ## Context
 
