@@ -550,6 +550,27 @@ def test_the_doubt_ends_at_the_sync_that_confirms_the_login(world: World) -> Non
     assert proof(world) == T1
 
 
+def test_an_outgrown_proof_time_does_not_end_a_doubt_or_its_wait(world: World) -> None:
+    doubtful_read_clean_then_interrupted(world)
+    later_death = T1 - TEN_MINUTES  # The proof time of ``a``, ``T1``, no longer counts.
+    interrupted_at(world, T2, limit=3, death=later_death)  # Stops inside ``a``.
+    assert requests_for(world, "player/a") != []
+
+    run_at(world, T3, death=later_death)  # Confirms the login while ``a`` waits.
+
+    assert requests_for(world, "player/a") == []
+    assert doubts(world.store) == A_FAILED
+
+    run_at(world, T2 + ONE_HOUR - ONE_SECOND, death=later_death)
+
+    assert requests_for(world, "player/a") == []
+
+    run_at(world, T2 + ONE_HOUR, death=later_death)
+
+    assert "a" in repositories_read(world)
+    assert doubts(world.store) == []
+
+
 def read_everything_but_the_last_login(world: World) -> None:
     three(world)
     world.clock.current = T1

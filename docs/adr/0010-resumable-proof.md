@@ -48,7 +48,10 @@ No game number changes, so `RULE_VERSION` stays at 1.
 6. **The login is asked at the end of the sync that finishes the proof,** also when it read nothing.
 7. **A doubt ends at the first sync that confirms the login after a clean read.** A repository in
    doubt that was read in full and got its proof time keeps the doubt if the sync is interrupted,
-   is not read again, and leaves doubt at the next sync that confirms the login.
+   is not read again, and leaves doubt at the next sync that confirms the login. While a death is
+   pending, that earlier proof time ends the doubt only if it counts for that death (decision 4).
+   If a later death has outgrown it, the repository stays in doubt until it is read clean again,
+   after any wait.
 8. **A proof that took more than one sync is not the daily full pass.** The daily pass happens
    later, at its usual cost.
 
@@ -62,7 +65,8 @@ No game number changes, so `RULE_VERSION` stays at 1.
     or the proof pass. A partial read could look clean and end the doubt. The proof may finish
     without it (decision 5).
 11. The wait is measured with GitHub's time from the sync's own `GET /user`, never the PC's.
-    Without a readable `Date` the repository is read.
+    Without a readable `Date` the repository is read. An attempt dated after GitHub's current time
+    does not keep a repository waiting.
 12. The attempt is stored before its first request, so a repository that always times out does
     not stop every sync. A read with no error and nothing skipped ends the wait, even if the sync
     stops before the doubt itself can end: only an attempt that leaves the repository in doubt is

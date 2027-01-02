@@ -266,7 +266,7 @@ class CommitSync:
             if full_scan and not resumed:
                 self._store.mark_full_scan(started_at)
             if full_scan or tried_to_read:  # The login was confirmed just now.
-                self._end_doubts(read_clean)
+                self._end_doubts(read_clean, pending_death)
             if proving:
                 self._finish_proof(pending_death, listed, list_times[0])
             if not failed:
@@ -302,10 +302,14 @@ class CommitSync:
             if repo_id in doubtful and waits_for_retry(tried_at, github_now)
         }
 
-    def _end_doubts(self, read_clean: set[int]) -> None:
+    def _end_doubts(self, read_clean: set[int], death: datetime | None) -> None:
         """End the doubt of what was read clean, in this sync or, if it has a proof time, in an
-        earlier one that stopped before the login was confirmed."""
-        proved = self._store.proof_times()
+        earlier one that stopped before the login was confirmed. While a death is pending, that
+        time has to count for it."""
+        if death is None:
+            proved = set(self._store.proof_times())
+        else:
+            proved = self._proved_repositories(death)
         for doubt in self._store.doubts():
             if doubt.repo_id in read_clean or doubt.repo_id in proved:
                 self._store.clear_doubt(doubt.repo_id)

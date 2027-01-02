@@ -1,8 +1,8 @@
-"""Whether a proof pass is valid for a death (ADR-0009)."""
+"""Whether a proof counts for a death (ADR-0009) and a repository waits (ADR-0010)."""
 
 from datetime import UTC, datetime, timedelta
 
-from second_wind.core.sync_state import PROOF_DELAY, proves_death
+from second_wind.core.sync_state import PROOF_DELAY, proves_death, waits_for_retry
 
 DEATH = datetime(2026, 12, 18, 16, 0, tzinfo=UTC)
 ONE_SECOND = timedelta(seconds=1)
@@ -30,3 +30,11 @@ def test_a_time_before_the_death_does_not_prove_it() -> None:
 
 def test_no_github_time_does_not_prove_the_death() -> None:
     assert proves_death(None, DEATH) is False
+
+
+def test_an_attempt_made_at_githubs_current_time_keeps_the_repository_waiting() -> None:
+    assert waits_for_retry(DEATH, DEATH) is True
+
+
+def test_an_attempt_dated_after_githubs_current_time_does_not_keep_it_waiting() -> None:
+    assert waits_for_retry(DEATH + ONE_SECOND, DEATH) is False
