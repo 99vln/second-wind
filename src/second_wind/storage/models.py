@@ -95,6 +95,11 @@ class KnownRepository(Base):
     full_name: Mapped[str] = mapped_column(String(200))
     """The name in the last list that had it. The id stays when a repository is renamed."""
     doubt: Mapped[str | None] = mapped_column(String(16))
+    proved_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    """GitHub's time of the last read of everything by a proof pass, with nothing skipped and no
+    doubt since (ADR-0010)."""
+    retried_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    """GitHub's time of the last attempt to read it while it was in doubt and a death pending."""
 
 
 class BranchHead(Base):

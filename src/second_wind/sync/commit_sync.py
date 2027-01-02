@@ -1,5 +1,5 @@
 """One sync: finds and stores the player's new commits (ADR-0002, ADR-0005, ADR-0006, ADR-0008,
-ADR-0009)."""
+ADR-0009, ADR-0010)."""
 
 import logging
 from collections.abc import Collection, Iterable
@@ -17,6 +17,7 @@ from second_wind.core.sync_state import (
     RepositoryProgress,
     SyncCursor,
     proves_death,
+    waits_for_retry,
 )
 from second_wind.sync.github import Branch, GitHubClient, GitHubError, Repository
 
@@ -34,7 +35,9 @@ class CommitStore(Protocol):
 
     def mark_success(self, at: datetime) -> None: ...
 
-    def mark_full_scan(self, at: datetime, *, github_at: datetime | None) -> None: ...
+    def mark_full_scan(self, at: datetime) -> None: ...
+
+    def mark_proof(self, github_at: datetime) -> None: ...
 
     def progress(self, repo_id: int) -> RepositoryProgress | None: ...
 
@@ -49,6 +52,16 @@ class CommitStore(Protocol):
     def mark_unlisted(self, listed: Collection[int]) -> None: ...
 
     def doubts(self) -> list[RepositoryDoubt]: ...
+
+    def forget_proof(self, repo_id: int) -> None: ...
+
+    def note_retry(self, repo_id: int, at: datetime) -> None: ...
+
+    def note_clean_read(self, repo_id: int, *, proved_at: datetime | None) -> None: ...
+
+    def proof_times(self) -> dict[int, datetime]: ...
+
+    def retry_times(self) -> dict[int, datetime]: ...
 
     def meals(self) -> list[datetime]: ...
 
@@ -144,7 +157,9 @@ class CommitSync:
         self._tz = tz
         self._skipped_items = 0
 
-    def run_once(self, *, pending_death: datetime | None = None) -> SyncReport:
+    def run_once(
+        self, *, pending_death: datetime | None = None, ignore_wait: bool = False
+    ) -> SyncReport:
         """Run one sync.
 
         ``TokenRejected``, ``RateLimited`` and ``GitHubUnreachable`` stop the whole sync and are
@@ -160,6 +175,10 @@ class CommitSync:
         repository read then has its deleted branches read too. A repository in doubt is read in
         full, stored heads included, and so is every repository once the proof pass is due
         (ADR-0009). A doubt ends only after the login is confirmed.
+
+        The proof may take several syncs: a repository proved by an earlier one is read only if it
+        changed. A repository still in doubt after an attempt is not read again for an hour,
+        unless ``ignore_wait`` is true (ADR-0010).
         """
         started_at = self._clock.now()
         self._skipped_items = 0
@@ -172,15 +191,22 @@ class CommitSync:
         cursor = self._store.cursor()
         proving = is_proof_pass_due(cursor, pending_death, login_times[0])
         full_scan = proving or is_full_scan_due(cursor, started_at, self._tz)
-        doubtful: set[int] = set()
+        github_now = login_times[0]
+        doubtful: dict[int, DoubtReason] = {}
+        proved: set[int] = set()
+        waiting: set[int] = set()
         last_meal: datetime | None = None
         if pending_death is not None:
-            doubtful = {doubt.repo_id for doubt in self._store.doubts()}
+            doubtful = {doubt.repo_id: doubt.reason for doubt in self._store.doubts()}
             last_meal = self._last_meal_before(pending_death)
+            if not proves_death(cursor.last_full_scan_github_at, pending_death):
+                proved = self._proved_repositories(pending_death)
+            if not ignore_wait:
+                waiting = self._waiting_repositories(doubtful, github_now)
 
         repos_scanned = branches_scanned = new_commits = 0
         failed: list[str] = []
-        tried_to_read = False
+        tried_to_read = resumed = False
         listed: set[int] = set()
         read_clean: set[int] = set()
         list_times: list[datetime | None] = []
@@ -188,10 +214,23 @@ class CommitSync:
             listed.add(repo.id)
             self._store.note_listed(repo.id, repo.full_name)
             progress = self._store.progress(repo.id)
-            reread = proving or repo.id in doubtful
-            if not reread and not needs_scan(repo, progress, full_scan=full_scan):
+            if repo.id in proved:
+                # Read in full by an earlier sync of this proof: only what changed since.
+                resumed = True
+                reread, daily = False, False
+            elif repo.id in waiting:
+                if doubtful[repo.id] is not DoubtReason.SKIPPED:
+                    failed.append(repo.full_name)
+                continue
+            else:
+                reread, daily = proving or repo.id in doubtful, full_scan
+            if not reread and not needs_scan(repo, progress, full_scan=daily):
                 continue
             tried_to_read = True
+            if pending_death is None:  # This read does not ask for deleted branches.
+                self._store.forget_proof(repo.id)
+            if repo.id in doubtful and repo.id not in proved and github_now is not None:
+                self._store.note_retry(repo.id, github_now)  # Before the first request.
             read_clean.discard(repo.id)  # A repository can be listed twice.
             skipped_before = self._skipped_items
             try:
@@ -212,6 +251,9 @@ class CommitSync:
             repos_scanned += 1
             if self._skipped_items == skipped_before:
                 read_clean.add(repo.id)
+                # Only the proof pass reads everything and dates it; a proved one keeps its date.
+                read_all = proving and repo.id not in proved
+                self._store.note_clean_read(repo.id, proved_at=list_times[0] if read_all else None)
 
         # Only reached when the whole list was read.
         self._store.mark_unlisted(listed)
@@ -220,10 +262,13 @@ class CommitSync:
             self._client.current_user()
         )
         if not login_changed:
-            if full_scan:
-                self._store.mark_full_scan(started_at, github_at=list_times[0] if proving else None)
-            for repo_id in read_clean:
-                self._store.clear_doubt(repo_id)
+            # A proof that took more than one sync is not the daily pass.
+            if full_scan and not resumed:
+                self._store.mark_full_scan(started_at)
+            if full_scan or tried_to_read:  # The login was confirmed just now.
+                self._end_doubts(read_clean, pending_death)
+            if proving:
+                self._finish_proof(pending_death, listed, list_times[0])
             if not failed:
                 self._store.mark_success(started_at)
         return SyncReport(
@@ -238,6 +283,47 @@ class CommitSync:
             clock_status=self._client.clock_status,
             login_changed=login_changed,
         )
+
+    def _proved_repositories(self, death: datetime) -> set[int]:
+        """The repositories whose proof time still counts for this death."""
+        return {
+            repo_id for repo_id, at in self._store.proof_times().items() if proves_death(at, death)
+        }
+
+    def _waiting_repositories(
+        self, doubtful: Collection[int], github_now: datetime | None
+    ) -> set[int]:
+        """The repositories in doubt tried too recently. Without GitHub's time, none."""
+        if github_now is None:
+            return set()
+        return {
+            repo_id
+            for repo_id, tried_at in self._store.retry_times().items()
+            if repo_id in doubtful and waits_for_retry(tried_at, github_now)
+        }
+
+    def _end_doubts(self, read_clean: set[int], death: datetime | None) -> None:
+        """End the doubt of what was read clean, in this sync or, if it has a proof time, in an
+        earlier one that stopped before the login was confirmed. While a death is pending, that
+        time has to count for it."""
+        if death is None:
+            proved = set(self._store.proof_times())
+        else:
+            proved = self._proved_repositories(death)
+        for doubt in self._store.doubts():
+            if doubt.repo_id in read_clean or doubt.repo_id in proved:
+                self._store.clear_doubt(doubt.repo_id)
+
+    def _finish_proof(self, death: datetime, listed: set[int], list_time: datetime | None) -> None:
+        """Store the proof if every listed repository is proved for this death or in doubt."""
+        doubtful = {doubt.repo_id for doubt in self._store.doubts()}
+        times = self._store.proof_times()
+        needed = listed - doubtful
+        if not all(proves_death(times.get(repo_id), death) for repo_id in needed):
+            return
+        proof = min((times[repo_id] for repo_id in needed), default=list_time)
+        if proof is not None:
+            self._store.mark_proof(proof)
 
     def _judge_due_commits(self, now: datetime) -> None:
         """Judge again the commits that were in the future and no longer are."""

@@ -14,6 +14,19 @@ def proves_death(github_time: datetime | None, death: datetime) -> bool:
     return github_time is not None and github_time > death + PROOF_DELAY
 
 
+RETRY_DELAY = timedelta(hours=1)
+"""How long, by GitHub's time, a repository still in doubt waits after an attempt to read it while
+a death is pending (ADR-0010). A technical choice, not a game number."""
+
+
+def waits_for_retry(tried_at: datetime, github_now: datetime) -> bool:
+    """Whether an attempt made at ``tried_at`` is too recent for another one.
+
+    A time in the future, which GitHub should never give, does not keep a repository waiting.
+    """
+    return tried_at <= github_now < tried_at + RETRY_DELAY
+
+
 @dataclass(frozen=True)
 class SyncCursor:
     last_success_at: datetime | None
@@ -21,8 +34,8 @@ class SyncCursor:
     last_full_scan_at: datetime | None
     """When the last full pass (every repository, whatever its ``pushed_at``) started."""
     last_full_scan_github_at: datetime | None = None
-    """GitHub's time at the start of the last proof pass (ADR-0009). No other pass stores it. The
-    only proof for a death, and only if ``proves_death`` says so."""
+    """GitHub's time of the oldest read in the last finished proof (ADR-0009, ADR-0010). Nothing
+    else stores it. The only proof for a death, and only if ``proves_death`` says so."""
 
 
 @dataclass(frozen=True)

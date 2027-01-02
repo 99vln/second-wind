@@ -4,7 +4,7 @@ from collections.abc import Collection, Iterable
 from contextlib import suppress
 from datetime import UTC, date, datetime
 
-from sqlalchemy import Cast, Engine, LargeBinary, cast, delete, select
+from sqlalchemy import Cast, Engine, LargeBinary, cast, delete, select, update
 from sqlalchemy.orm import Session
 
 from second_wind.core.commits import Outcome, RawCommit, Reason
@@ -45,7 +45,8 @@ class CommitStore:
         """Store the login the next reads are made with, and say whether it is new.
 
         A new one forgets, in one transaction, everything marked as read: branch heads, the
-        progress of each repository and the last full pass (ADR-0008). Letter case is not a change.
+        progress of each repository and the last full pass (ADR-0008), and the proof time and wait
+        of each repository (ADR-0010). Letter case is not a change.
         """
         with Session(self._engine) as session, session.begin():
             state = session.get(SyncState, _STATE_ID) or SyncState(id=_STATE_ID)
@@ -54,6 +55,7 @@ class CommitStore:
                 return False
             session.execute(delete(BranchHead))
             session.execute(delete(ScannedRepository))
+            session.execute(update(KnownRepository).values(proved_at=None, retried_at=None))
             state.last_full_scan_at = None
             state.last_full_scan_github_at = None
             state.player_login = login
@@ -76,16 +78,18 @@ class CommitStore:
             state.last_success_at = at
             session.add(state)
 
-    def mark_full_scan(self, at: datetime, *, github_at: datetime | None) -> None:
-        """Record a full pass that reached the end of the repository list.
-
-        ``at`` is the PC's time. Without ``github_at`` the earlier one is kept.
-        """
+    def mark_full_scan(self, at: datetime) -> None:
+        """Record a daily pass that reached the end of the repository list, at the PC's time."""
         with Session(self._engine) as session, session.begin():
             state = session.get(SyncState, _STATE_ID) or SyncState(id=_STATE_ID)
             state.last_full_scan_at = at
-            if github_at is not None:
-                state.last_full_scan_github_at = github_at
+            session.add(state)
+
+    def mark_proof(self, github_at: datetime) -> None:
+        """Record a finished proof, dated by GitHub (ADR-0010)."""
+        with Session(self._engine) as session, session.begin():
+            state = session.get(SyncState, _STATE_ID) or SyncState(id=_STATE_ID)
+            state.last_full_scan_github_at = github_at
             session.add(state)
 
     def progress(self, repo_id: int) -> RepositoryProgress | None:
@@ -108,16 +112,56 @@ class CommitStore:
                 repo.full_name = full_name
 
     def mark_doubt(self, repo_id: int, reason: DoubtReason) -> None:
-        """Put a listed repository in doubt, or change why it is."""
-        self._set_doubt(repo_id, reason.value)
+        """Put a listed repository in doubt, or change why it is. Its proof time is deleted."""
+        with Session(self._engine) as session, session.begin():
+            repo = session.get_one(KnownRepository, repo_id)
+            repo.doubt = reason.value
+            repo.proved_at = None
 
     def clear_doubt(self, repo_id: int) -> None:
-        """Only for a repository that has just been read with nothing skipped."""
-        self._set_doubt(repo_id, None)
-
-    def _set_doubt(self, repo_id: int, doubt: str | None) -> None:
+        """Only after a read with nothing skipped, confirmed by the login. Ends the wait too."""
         with Session(self._engine) as session, session.begin():
-            session.get_one(KnownRepository, repo_id).doubt = doubt
+            repo = session.get_one(KnownRepository, repo_id)
+            repo.doubt = None
+            repo.retried_at = None
+
+    def forget_proof(self, repo_id: int) -> None:
+        """Delete a repository's proof time, before a read that skips deleted branches."""
+        with Session(self._engine) as session, session.begin():
+            session.get_one(KnownRepository, repo_id).proved_at = None
+
+    def note_retry(self, repo_id: int, at: datetime) -> None:
+        """Record an attempt to read a repository in doubt, before its first request."""
+        with Session(self._engine) as session, session.begin():
+            session.get_one(KnownRepository, repo_id).retried_at = at
+
+    def note_clean_read(self, repo_id: int, *, proved_at: datetime | None) -> None:
+        """Record a read with no error and nothing skipped: there is nothing left to wait for.
+
+        ``proved_at`` is given when the proof pass read everything. Without it the earlier one is
+        kept.
+        """
+        with Session(self._engine) as session, session.begin():
+            repo = session.get_one(KnownRepository, repo_id)
+            repo.retried_at = None
+            if proved_at is not None:
+                repo.proved_at = proved_at
+
+    def proof_times(self) -> dict[int, datetime]:
+        """When each repository that has a proof time got it."""
+        with Session(self._engine) as session:
+            query = select(KnownRepository.repo_id, KnownRepository.proved_at).where(
+                KnownRepository.proved_at.is_not(None)
+            )
+            return {repo_id: at for repo_id, at in session.execute(query)}
+
+    def retry_times(self) -> dict[int, datetime]:
+        """When each repository still waited for was last tried."""
+        with Session(self._engine) as session:
+            query = select(KnownRepository.repo_id, KnownRepository.retried_at).where(
+                KnownRepository.retried_at.is_not(None)
+            )
+            return {repo_id: at for repo_id, at in session.execute(query)}
 
     def mark_unlisted(self, listed: Collection[int]) -> None:
         """Put in doubt every known repository that is not in ``listed``, the whole list."""
@@ -125,6 +169,8 @@ class CommitStore:
             for repo in session.scalars(select(KnownRepository)):
                 if repo.repo_id not in listed:
                     repo.doubt = DoubtReason.GONE.value
+                    repo.proved_at = None
+                    repo.retried_at = None
 
     def doubts(self) -> list[RepositoryDoubt]:
         """The repositories in doubt, by repository id."""
