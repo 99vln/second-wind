@@ -10,6 +10,10 @@
 >
 > Also superseded in part by [ADR-0008](0008-login-checked-at-every-sync.md): a sync
 > with nothing new costs two requests, not one, because the login is asked first.
+>
+> Also superseded in part by [ADR-0009](0009-proof-of-a-death.md): in step 2, while a death is
+> pending, the proof pass and the read of a repository in doubt do not skip a branch whose head
+> has not moved.
 
 ## Context
 

@@ -8,6 +8,10 @@
   and that a sync with nothing new is one request), ADR-0006 (in part: in decision 2, every full
   pass that reaches the end of the list storing GitHub's time)
 
+> Superseded in part by [ADR-0009](0009-proof-of-a-death.md): a doubt is no longer cleared
+> before the login is confirmed, so a rename noticed at the end of a sync keeps every doubt. The
+> rest of this ADR still applies.
+
 ## Context
 
 The sync lists the player's commits by login. GitHub answers a login that does not exist with an

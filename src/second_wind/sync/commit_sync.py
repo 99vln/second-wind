@@ -1,4 +1,5 @@
-"""One sync: finds and stores the player's new commits (ADR-0002, ADR-0005, ADR-0006, ADR-0008)."""
+"""One sync: finds and stores the player's new commits (ADR-0002, ADR-0005, ADR-0006, ADR-0008,
+ADR-0009)."""
 
 import logging
 from collections.abc import Collection, Iterable
@@ -15,6 +16,7 @@ from second_wind.core.sync_state import (
     RepositoryDoubt,
     RepositoryProgress,
     SyncCursor,
+    proves_death,
 )
 from second_wind.sync.github import Branch, GitHubClient, GitHubError, Repository
 
@@ -47,6 +49,8 @@ class CommitStore(Protocol):
     def mark_unlisted(self, listed: Collection[int]) -> None: ...
 
     def doubts(self) -> list[RepositoryDoubt]: ...
+
+    def meals(self) -> list[datetime]: ...
 
     def due_future_commits(self, now: datetime) -> list[RawCommit]: ...
 
@@ -100,13 +104,19 @@ def is_full_scan_due(cursor: SyncCursor, now: datetime, tz: ZoneInfo) -> bool:
     return last is None or last > now or last.astimezone(tz).date() < now.astimezone(tz).date()
 
 
-def is_death_check_due(cursor: SyncCursor, pending_death: datetime | None) -> bool:
-    """A pending death needs a full pass that started after it and reached the end of the list.
+def is_proof_pass_due(
+    cursor: SyncCursor, pending_death: datetime | None, github_now: datetime | None
+) -> bool:
+    """A pending death needs a pass that reads everything again (ADR-0009).
 
-    When it started is told by GitHub's time, never by the PC's clock.
+    It may start, and it counts as proof, only when ``proves_death`` says so. Both times are told
+    by GitHub, never by the PC's clock.
     """
-    proof = cursor.last_full_scan_github_at
-    return pending_death is not None and (proof is None or proof <= pending_death)
+    if pending_death is None or github_now is None:
+        return False
+    return proves_death(github_now, pending_death) and not proves_death(
+        cursor.last_full_scan_github_at, pending_death
+    )
 
 
 def needs_scan(repo: Repository, progress: RepositoryProgress | None, *, full_scan: bool) -> bool:
@@ -146,39 +156,48 @@ class CommitSync:
         read a repository, before either time is stored. A new login forgets what was read
         (ADR-0008).
 
-        ``pending_death`` is when the dragon died, if that death is not recorded yet. It makes a
-        full pass due and has the repositories in doubt read (ADR-0006).
+        ``pending_death`` is when the dragon died, if that death is not recorded yet. Every
+        repository read then has its deleted branches read too. A repository in doubt is read in
+        full, stored heads included, and so is every repository once the proof pass is due
+        (ADR-0009). A doubt ends only after the login is confirmed.
         """
         started_at = self._clock.now()
         self._skipped_items = 0
         self._client.reset_clock_check()
         # From the database alone, so it happens even when GitHub cannot be reached.
         self._judge_due_commits(started_at)
-        login = self._client.current_user()
+        login_times: list[datetime | None] = []
+        login = self._client.current_user(on_server_time=login_times.append)
         self._store.use_login(login)
         cursor = self._store.cursor()
-        full_scan = is_full_scan_due(cursor, started_at, self._tz) or is_death_check_due(
-            cursor, pending_death
-        )
+        proving = is_proof_pass_due(cursor, pending_death, login_times[0])
+        full_scan = proving or is_full_scan_due(cursor, started_at, self._tz)
         doubtful: set[int] = set()
+        last_meal: datetime | None = None
         if pending_death is not None:
             doubtful = {doubt.repo_id for doubt in self._store.doubts()}
+            last_meal = self._last_meal_before(pending_death)
 
         repos_scanned = branches_scanned = new_commits = 0
         failed: list[str] = []
         tried_to_read = False
         listed: set[int] = set()
+        read_clean: set[int] = set()
         list_times: list[datetime | None] = []
         for repo in self._client.list_repositories(on_server_time=list_times.append):
             listed.add(repo.id)
             self._store.note_listed(repo.id, repo.full_name)
             progress = self._store.progress(repo.id)
-            if repo.id not in doubtful and not needs_scan(repo, progress, full_scan=full_scan):
+            reread = proving or repo.id in doubtful
+            if not reread and not needs_scan(repo, progress, full_scan=full_scan):
                 continue
             tried_to_read = True
+            read_clean.discard(repo.id)  # A repository can be listed twice.
             skipped_before = self._skipped_items
             try:
-                branches, commits, errors = self._scan_repository(repo, login)
+                branches, commits, errors = self._scan_repository(
+                    repo, login, reread=reread, deleted_since=last_meal
+                )
             except GitHubError as error:  # The branch list itself failed.
                 branches, commits, errors = 0, 0, [error]
                 self._store.mark_doubt(repo.id, DoubtReason.FAILED)
@@ -192,17 +211,19 @@ class CommitSync:
                 continue
             repos_scanned += 1
             if self._skipped_items == skipped_before:
-                self._store.clear_doubt(repo.id)
+                read_clean.add(repo.id)
 
         # Only reached when the whole list was read.
         self._store.mark_unlisted(listed)
-        # What was read under a login that changed proves nothing, and may have ended a doubt.
+        # What was read under a login that changed proves nothing and ends no doubt.
         login_changed = (full_scan or tried_to_read) and self._store.use_login(
             self._client.current_user()
         )
         if not login_changed:
             if full_scan:
-                self._store.mark_full_scan(started_at, github_at=list_times[0])
+                self._store.mark_full_scan(started_at, github_at=list_times[0] if proving else None)
+            for repo_id in read_clean:
+                self._store.clear_doubt(repo_id)
             if not failed:
                 self._store.mark_success(started_at)
         return SyncReport(
@@ -225,14 +246,23 @@ class CommitSync:
             [interpret_due(commit, birth=self._birth, now=now, tz=self._tz) for commit in due]
         )
 
-    def _scan_repository(self, repo: Repository, login: str) -> tuple[int, int, list[GitHubError]]:
+    def _last_meal_before(self, death: datetime) -> datetime:
+        """The dragon's last counted commit before it died, or the time its egg was laid."""
+        return max([self._birth, *(meal for meal in self._store.meals() if meal < death)])
+
+    def _scan_repository(
+        self, repo: Repository, login: str, *, reread: bool, deleted_since: datetime | None
+    ) -> tuple[int, int, list[GitHubError]]:
         """Scan every new or moved branch, going on past the ones that fail.
 
+        With ``reread``, every branch is read, moved or not. With ``deleted_since``, the branches
+        deleted since that time are read too (ADR-0009).
+
         Returns (branches scanned, new commits, errors). The repository's progress is saved
-        only when there are none.
+        only when there are no errors.
         """
         branches = self._client.list_branches(repo)
-        known_heads = self._store.branch_heads(repo.id)
+        known_heads = {} if reread else self._store.branch_heads(repo.id)
         scanned = new = 0
         errors: list[GitHubError] = []
         for branch in branches:
@@ -241,35 +271,75 @@ class CommitSync:
             try:
                 new += self._scan_branch(repo, branch, login, failed_before=bool(errors))
             except GitHubError as error:
-                errors.append(error)
-                # Stored at once: a later request may stop the whole sync.
-                self._store.mark_doubt(repo.id, DoubtReason.FAILED)
+                self._note_failure(repo, error, errors)
                 continue
             scanned += 1
+        # Asked after the branches, so one deleted in the meantime is in the history.
+        if deleted_since is not None:
+            new += self._scan_deleted(repo, login, deleted_since, errors)
         if not errors:
             self._store.finish_repository(
                 repo.id, repo.full_name, (b.name for b in branches), repo.pushed_at
             )
         return scanned, new, errors
 
+    def _scan_deleted(
+        self, repo: Repository, login: str, since: datetime, errors: list[GitHubError]
+    ) -> int:
+        """Read the branches deleted since ``since``, each last commit once.
+
+        Returns the number of new commits and adds to ``errors``.
+        """
+        new = 0
+        read: set[str] = set()
+        heads = self._client.list_deleted_heads(
+            repo, since=since, on_skipped=lambda: self._note_skipped(repo, bool(errors))
+        )
+        try:
+            for sha in heads:
+                if sha in read:
+                    continue
+                read.add(sha)
+                try:
+                    new += self._scan_branch(
+                        repo, Branch("", sha), login, failed_before=bool(errors), deleted=True
+                    )
+                except GitHubError as error:
+                    self._note_failure(repo, error, errors)
+        except GitHubError as error:  # The history itself failed.
+            self._note_failure(repo, error, errors)
+        return new
+
+    def _note_failure(
+        self, repo: Repository, error: GitHubError, errors: list[GitHubError]
+    ) -> None:
+        errors.append(error)
+        # Stored at once: a later request may stop the whole sync.
+        self._store.mark_doubt(repo.id, DoubtReason.FAILED)
+
+    def _note_skipped(self, repo: Repository, failed_before: bool) -> None:
+        """Count an item that could not be read, and put the repository in doubt at once, unless
+        something already failed in this read: a failure says more."""
+        self._skipped_items += 1
+        if not failed_before:
+            self._store.mark_doubt(repo.id, DoubtReason.SKIPPED)
+
     def _scan_branch(
-        self, repo: Repository, branch: Branch, login: str, *, failed_before: bool
+        self,
+        repo: Repository,
+        branch: Branch,
+        login: str,
+        *,
+        failed_before: bool,
+        deleted: bool = False,
     ) -> int:
         """Read the player's commits on one branch since the egg, as author and as committer.
 
         Both lists are read to the end: a merge can place older commits after stored ones.
         Nothing is stored until both are read. If an item was skipped, the new head is not
-        stored, so the branch is read again when its repository is next scanned.
-
-        A skipped item puts the repository in doubt at once, unless a branch of it already
-        failed in this read: a failure says more.
+        stored, so the branch is read again when its repository is next scanned. A deleted
+        branch has no head to store.
         """
-
-        def on_skipped() -> None:
-            self._skipped_items += 1
-            if not failed_before:
-                self._store.mark_doubt(repo.id, DoubtReason.SKIPPED)
-
         found: dict[str, RawCommit] = {}
         skipped_before = self._skipped_items
         for role in ROLES:
@@ -279,15 +349,16 @@ class CommitSync:
                 role=role,
                 login=login,
                 since=self._birth,
-                on_skipped=on_skipped,
+                on_skipped=lambda: self._note_skipped(repo, failed_before),
             ):
                 found.setdefault(commit.sha, commit)
 
+        keep_head = not deleted and self._skipped_items == skipped_before
         now = self._clock.now()
         return self._store.save_branch(
             repo_id=repo.id,
             branch=branch.name,
-            head_sha=branch.head_sha if self._skipped_items == skipped_before else None,
+            head_sha=branch.head_sha if keep_head else None,
             commits=[
                 (
                     commit,

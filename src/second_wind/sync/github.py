@@ -6,6 +6,8 @@ unusable, which is an ``InvalidResponse`` too.
 
 Every response's ``Date`` header is compared with the PC's clock (ADR-0006).
 
+A repository's history of deleted branches is read only to prove a death (ADR-0009).
+
 The token is sent only in the ``Authorization`` header. It is never logged, put in a URL or
 included in an exception message.
 """
@@ -206,6 +208,12 @@ def _branch_from_json(item: object) -> Branch:
     )
 
 
+def _deletion_from_json(item: object) -> tuple[str, datetime]:
+    """The last commit of a deleted branch, and when it was deleted."""
+    data = _object(item)
+    return _text(data.get("before")), parse_github_time(data.get("timestamp"))
+
+
 def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
     return url.scheme, url.host, url.port
 
@@ -356,10 +364,17 @@ class GitHubClient:
             raise InvalidResponse(200, path, "the next page link carries credentials")
         return str(url)
 
-    def current_user(self) -> str:
-        """The login of the account that owns the token (``GET /user``)."""
+    def current_user(
+        self, *, on_server_time: Callable[[datetime | None], None] = lambda _: None
+    ) -> str:
+        """The login of the account that owns the token (``GET /user``).
+
+        ``on_server_time`` gets the time of the response.
+        """
+        response = self._get("/user")
+        on_server_time(parse_server_time(response.headers.get("date")))
         try:
-            data = self._get("/user").json()
+            data = response.json()
         except (ValueError, RecursionError):
             data = None
         login = data.get("login") if isinstance(data, dict) else None
@@ -395,6 +410,36 @@ class GitHubClient:
             return [_branch_from_json(item) for page in self._pages(path, {}) for item in page]
         except ValueError:
             raise InvalidResponse(200, path, "not a branch") from None
+
+    def list_deleted_heads(
+        self,
+        repo: Repository,
+        *,
+        since: datetime,
+        on_skipped: Callable[[], None] = lambda: None,
+    ) -> Iterator[str]:
+        """The last commit of each branch deleted at or after ``since``, newest deletion first.
+
+        Reading stops after a whole page of older deletions. An item with an unusable shape is
+        skipped and reported to ``on_skipped``.
+        """
+        path = f"/repos/{repo.full_name}/activity"
+        params: dict[str, str | int] = {"activity_type": "branch_deletion", "direction": "desc"}
+        for page in self._pages(path, params):
+            older = 0
+            for item in page:
+                try:
+                    sha, deleted_at = _deletion_from_json(item)
+                except ValueError:
+                    log.warning("Skipped an unusable history item in %s", repo.full_name)
+                    on_skipped()
+                    continue
+                if deleted_at < since:
+                    older += 1
+                else:
+                    yield sha
+            if page and older == len(page):
+                return
 
     def list_commits(
         self,
