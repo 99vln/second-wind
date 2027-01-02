@@ -87,8 +87,8 @@ from the same commit lists as for every other branch.
   request of the repository with no filter by date. Rejected.
 - **Wait longer and keep skipping stored heads.** A stored head is never read again, so no wait
   fixes an incomplete read. Rejected.
-- **Let the daily pass count as proof when it is late enough.** It skips stored heads and does not
-  read deleted branches. Rejected.
+- **Let the daily pass count as proof when it is late enough.** With a death pending it does read
+  deleted branches, but it skips stored heads. Rejected.
 - **Read deleted branches at every sync, death pending or not.** One more request per repository
   read, for a case that only matters when a death is pending. Rejected.
 - **Read them only in the proof pass and for repositories in doubt.** A push made after the proof
@@ -116,6 +116,9 @@ from the same commit lists as for every other branch.
 - A deletion dated before the last meal is not read. A commit whose author date runs ahead of the
   real time could be missed this way.
 - How long a deletion takes to appear in the history, and how long GitHub keeps it, are unknown.
+- If a repository is read, in the proof pass or after it, before a deletion appears in the
+  history, a never-read commit of that branch is missed by that read and no doubt is raised. It is
+  looked for only at the next read of the repository, and the death may be recorded before that.
 - With more than 100 branches, deleting one while the branch list is being read may move a live
   branch to a page already read. It would be in neither the list nor the history. Not tested.
 - A branch deleted without a pull request was not tried on purpose, and neither were empty or
